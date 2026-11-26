@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI", "Calibri", system-ui, sans-serif;
+  --font-display: "Cambria", "Georgia", serif;
+  --color-page: #f7f3ee;
+  --color-surface: #fffdfb;
+  --color-inset: #fcf8f4;
+  --color-line: #e6dcd2;
+  --color-ink: #2a1d1f;
+  --color-muted: #695859;
+  --color-wine: #6e1f2c;
+  --color-wine-deep: #4b1520;
+  --color-rosewash: #f5e8e8;
+  --color-gold: #e3b866;
+  --color-success: #285c45;
+  --color-success-soft: #e9f3eb;
+  --color-warning: #77531c;
+  --color-warning-soft: #fcf0d6;
+  --color-error: #8c2636;
+  --color-error-soft: #fae9eb;
+  --color-info: #385879;
+  --color-info-soft: #ecf1f8;
+  --shadow-card: 0 2px 3px #4b152006, 0 12px 32px #4b152006;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  @apply min-w-0 bg-page font-sans text-ink antialiased;
+}
+
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-wine);
+  outline-offset: 3px;
+}
+
+::selection {
+  background: var(--color-gold);
+  color: var(--color-ink);
+}
+
+.studio-hero {
+  background: radial-gradient(ellipse at 86% 12%, #8b3041, transparent 62%),
+    linear-gradient(109deg, #4b1520, #6e1f2c 76%, #67212d);
+}
+
+.studio-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: .55;
+  background: repeating-linear-gradient(132deg, #e3b86632 0 1px, transparent 1px 19px);
+  mask-image: linear-gradient(100deg, transparent 54%, #000);
+}

@@ -1,0 +1,238 @@
+
+# ==========================================
+# PYTHON
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# ==========================================
+# VIRTUAL ENVIRONMENTS
+# ==========================================
+.venv/
+venv/
+env/
+ENV/
+
+# ==========================================
+# UV
+# ==========================================
+.uv/
+.python-version.local
+
+# ==========================================
+# PYTHON PACKAGING
+# ==========================================
+build/
+dist/
+downloads/
+eggs/
+.eggs/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+pip-wheel-metadata/
+
+# ==========================================
+# PROJECT CONFIGURATION
+# ==========================================
+# Keep these files tracked:
+# pyproject.toml
+# uv.lock
+# requirements.txt
+
+# ==========================================
+# ENVIRONMENT VARIABLES / SECRETS
+# ==========================================
+.env
+.env.*
+!.env.example
+!.env.template
+secrets/
+*.pem
+*.key
+*.crt
+credentials.json
+service-account.json
+token.json
+
+# ==========================================
+# DOCKER
+# ==========================================
+# Keep Dockerfile, docker-compose.yml and .dockerignore
+docker-data/
+docker-volumes/
+.docker/
+*.pid
+
+# ==========================================
+# FASTAPI / WEB
+# ==========================================
+instance/
+.webassets-cache/
+static/uploads/
+media/
+uploads/
+
+# ==========================================
+# DATABASES
+# ==========================================
+*.db
+*.sqlite*
+*.db-journal
+
+# PostgreSQL dumps
+*.dump
+*.backup
+*.sql.gz
+
+# Database data directories
+postgres-data/
+mysql-data/
+mongo-data/
+redis-data/
+db-data/
+
+# ==========================================
+# ALEMBIC
+# ==========================================
+# Keep migrations and alembic.ini tracked
+# Ignore only generated temporary files
+alembic/__pycache__/
+
+# ==========================================
+# TELEGRAM BOTS
+# ==========================================
+bot.log
+telegram.log
+*.session
+*.session-journal
+telethon/
+aiogram_cache/
+
+# ==========================================
+# MACHINE LEARNING
+# ==========================================
+# Model weights and checkpoints
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.h5
+*.keras
+*.pb
+*.tflite
+*.pkl
+*.joblib
+*.model
+*.bin
+
+# ML checkpoints
+checkpoints/
+weights/
+wandb/
+mlruns/
+lightning_logs/
+tensorboard/
+outputs/
+
+# ==========================================
+# DATASETS
+# ==========================================
+data/
+datasets/
+artifacts/
+models/
+*.csv
+*.parquet
+*.jsonl
+*.zip
+*.tar.gz
+raw_data/
+processed_data/
+training_data/
+test_data/
+
+# Keep empty directories if needed using .gitkeep
+
+# ==========================================
+# JUPYTER
+# ==========================================
+.ipynb_checkpoints/
+profile_default/
+ipython_config.py
+
+# ==========================================
+# PYTORCH / TENSORFLOW
+# ==========================================
+.cache/
+.keras/
+.torch/
+.tensorflow/
+huggingface/
+transformers/
+
+# ==========================================
+# LINTING / TYPE CHECKING
+# ==========================================
+.mypy_cache/
+.dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+.hypothesis/
+
+# ==========================================
+# LOGS
+# ==========================================
+*.log
+logs/
+log/
+
+# ==========================================
+# IDE / EDITORS
+# ==========================================
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ==========================================
+# OS
+# ==========================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==========================================
+# TEMPORARY FILES
+# ==========================================
+*.tmp
+*.bak
+*.orig
+*.old
+.cache/
+
+# ==========================================
+# CELERY / BACKGROUND TASKS
+# ==========================================
+celerybeat-schedule
+celerybeat.pid
+
+# ==========================================
+# PROFILING
+# ==========================================
+.prof
+.profiler/
+*.prof
+
+# ==========================================
+GPU_SERVER_GUIDE.md
+frontend/node_modules/
+frontend/dist/
+# ==========================================
