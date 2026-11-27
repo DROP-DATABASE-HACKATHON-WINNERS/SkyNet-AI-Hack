@@ -1,10 +1,12 @@
-# TemplateUniversal
+# SkyNet QA
 
-Стартовый шаблон хакатонного сервиса. Приложение FastAPI слушает порт `8000` и обслуживает React SPA. Telegram-бот и загрузка артефакта из RustFS включаются переменными окружения.
+Прототип рабочего места руководителя поддержки SkyNet. В очереди видны завершённые разговоры и приоритетные эпизоды; руководитель проверяет транскрипт с таймкодами, принимает, уточняет или снимает замечания и сохраняет итоговую обратную связь оператору. В интерфейсе также есть тарифы из задания, проверка покрытия (если внесены адресные данные) и помощник для пересборки выжимки.
+
+Первый запуск создаёт локальную SQLite-базу `data/skynet.db` и добавляет два учебных диалога и шесть тарифов. Базовый анализ и чат работают локально как демонстрационная логика, без внешней LLM. Для распознавания аудио доступны опциональная очередь Redis/RQ и worker на `faster-whisper`; diarization и анализ эмоций пока требуют отдельной модели, поэтому неизвестные значения не маскируются под предсказанные.
 
 ## Локальный запуск
 
-Из корня репозитория создайте виртуальное окружение Python 3.11 и активируйте его. Скопируйте `.env.example` в `.env`. Пустых значений из примера достаточно для запуска базового API и интерфейса.
+Из корня репозитория создайте виртуальное окружение Python 3.11 и активируйте его. Скопируйте `.env.example` в `.env`. Пустых значений из примера достаточно для запуска API, демонстрационной базы и интерфейса.
 
 ```sh
 python -m venv .venv
@@ -29,26 +31,7 @@ docker build -t template-universal .
 docker run --rm --env-file .env -p 8000:8000 template-universal
 ```
 
-### Компоненты SkyNet Demo
-
-Импортируйте компоненты из `frontend/src/components/ui/index.ts`. `Masthead`, `Hero` и `Container` задают каркас экрана. Для содержимого доступны `Card`, `Button`, поля ввода, `FileDropzone`, `Tabs`, `DataTable`, `MetricCard`, `EmptyState`, `CodeBlock`, `Modal` и `Drawer`. Примеры их использования есть в `frontend/src/App.tsx` и `frontend/src/StudioPanels.tsx`.
-
-```tsx
-import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './components/ui'
-
-<Container className="py-6">
-  <Card>
-    <CardHeader>
-      <CardTitle>Проверка ответа</CardTitle>
-    </CardHeader>
-    <CardContent>
-      <Button onClick={runCheck}>Запустить проверку</Button>
-    </CardContent>
-  </Card>
-</Container>
-```
-
-Общие цвета, шрифты и тени заданы в `frontend/src/styles.css`. Для действий на графитовом фоне у `Button` и `Badge` есть вариант `on-dark`.
+Общие цвета, шрифты и тени заданы в `frontend/src/styles.css`; рабочий экран использует палитру исходного шаблона.
 
 ## Деплой в Dokploy на Ubuntu 24.04
 
@@ -64,6 +47,15 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './c
 | Переменная | Назначение |
 | --- | --- |
 | `APP_ENV` | Метка среды. В примере `development`, в Dokploy задайте `production`. |
+| `DATABASE_URL` | SQLAlchemy URL. По умолчанию SQLite `sqlite:///./data/skynet.db`; для команды используйте PostgreSQL URL. |
+| `SEED_DEMO_DATA` | Добавлять ли учебные данные при первом запуске (по умолчанию `true`). |
+| `REDIS_URL` | Redis для очереди аудио. Если пусто, загрузки сохраняются без фоновой транскрибации. |
+| `ASR_MODEL` | Размер/имя модели `faster-whisper`, например `small`; worker скачивает модель при первом старте. Для распознавания установите `requirements-audio.txt` и FFmpeg отдельно. |
+| `LOCAL_AUDIO_DIR` | Локальная папка для записей, по умолчанию `data/audio`. |
+
+### Фоновая транскрибация (опционально)
+
+Запустите Redis из корня репозитория командой `docker compose up -d redis`, установите `faster-whisper` из `requirements-audio.txt` и системный FFmpeg, затем задайте `REDIS_URL=redis://localhost:6379/0` и `ASR_MODEL=small`. Запустите API и отдельный worker командой `python -m pipelines.worker`. При первом выполнении `faster-whisper` скачает веса выбранной модели; храните их вне Git. Распознанный текст получает таймкоды, а роли и эмоции остаются неопределёнными до подключения соответствующих моделей или ручной разметки.
 | `TELEGRAM_BOT_TOKEN` | Токен для polling. Пустое значение отключает бота. |
 | `S3_ENDPOINT` | URL S3 API RustFS со схемой. |
 | `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Ключи доступа к RustFS. |
@@ -74,4 +66,3 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './c
 | `NOTIFY_API_KEY` | Bearer-ключ для отправки событий. |
 
 См. [контракт API](docs/API_CONTRACT.md) и [архитектуру](docs/ARCHITECTURE.md).
-
