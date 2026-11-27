@@ -118,7 +118,7 @@ export function FileDropzone({
       <div
         className={cn(
           'grid min-h-34 justify-items-center gap-2 rounded-xl border border-dashed px-4 py-4 text-center transition-colors',
-          dragging && !disabled ? 'border-wine bg-rosewash' : 'border-wine/25 bg-inset',
+          dragging && !disabled ? 'border-brand-ink bg-brand-soft' : 'border-brand-line bg-inset',
           disabled && 'opacity-65',
         )}
         onDragEnter={onDragEnter}
@@ -138,7 +138,7 @@ export function FileDropzone({
           addFiles(event.dataTransfer.files)
         }}
       >
-        <span className="grid size-9 place-items-center rounded-lg bg-rosewash text-wine">
+        <span className="grid size-9 place-items-center rounded-lg bg-brand-soft text-brand-ink">
           <FileUp aria-hidden="true" className="size-[18px]" />
         </span>
         <div className="flex flex-wrap items-center justify-center gap-x-1.5 text-sm">
@@ -147,7 +147,7 @@ export function FileDropzone({
             disabled={disabled}
             aria-describedby={hintId}
             onClick={() => input.current?.click()}
-            className="rounded-xs font-semibold text-wine underline-offset-4 enabled:hover:underline"
+            className="rounded-xs font-semibold text-brand-ink underline-offset-4 enabled:hover:underline"
           >
             {label}
           </button>
@@ -177,7 +177,7 @@ export function FileDropzone({
               <li key={fileKey(file)} className="rounded-xl border border-line bg-surface p-2.5">
                 <div className="flex items-center gap-2.5">
                   {photo && <FilePreview file={file} />}
-                  {!photo && <Icon aria-hidden="true" className="size-5 shrink-0 text-wine" />}
+                  {!photo && <Icon aria-hidden="true" className="size-5 shrink-0 text-brand-ink" />}
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold wrap-anywhere">{file.name}</p>
                     <p className="mt-0.5 text-xs text-muted">{formatSize(file.size)}</p>

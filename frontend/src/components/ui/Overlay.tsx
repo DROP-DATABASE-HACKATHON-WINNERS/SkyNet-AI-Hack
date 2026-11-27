@@ -30,7 +30,7 @@ function Overlay({ open, onClose, title, children, drawer }: OverlayProps & { dr
       onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
       onCancel={(event) => { event.preventDefault(); onClose() }}
       className={cn(
-        'border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-wine-deep/40',
+        'border border-line bg-surface p-0 text-ink shadow-2xl backdrop:bg-graphite-deep/65',
         drawer
           ? 'inset-y-0 end-0 start-auto m-0 h-dvh max-h-dvh w-full max-w-md rounded-s-2xl'
           : 'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg rounded-2xl',

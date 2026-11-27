@@ -3,15 +3,16 @@ import type { ComponentPropsWithRef } from 'react'
 import { cn } from './utils'
 
 const variants = {
-  primary: 'border-wine bg-wine text-white enabled:hover:border-wine-deep enabled:hover:bg-wine-deep',
-  secondary: 'border-transparent bg-rosewash text-wine-deep enabled:hover:bg-[#efdbdc]',
-  outline: 'border-line bg-surface text-ink enabled:hover:border-wine/35 enabled:hover:bg-inset',
-  ghost: 'border-transparent text-muted enabled:hover:bg-rosewash enabled:hover:text-wine',
-  danger: 'border-error bg-error text-white enabled:hover:bg-wine-deep',
+  primary: 'border-brand bg-brand text-graphite-deep enabled:hover:border-brand-hover enabled:hover:bg-brand-hover',
+  secondary: 'border-transparent bg-brand-soft text-brand-ink enabled:hover:border-brand-line',
+  outline: 'border-line bg-surface text-ink enabled:hover:border-brand-line enabled:hover:bg-inset',
+  ghost: 'border-transparent text-muted enabled:hover:bg-brand-soft enabled:hover:text-brand-ink',
+  danger: 'border-error bg-error text-white enabled:hover:brightness-90',
+  'on-dark': 'border-white/25 bg-graphite-deep/60 text-white enabled:hover:border-brand-hover enabled:hover:bg-graphite-deep',
 }
 
 const sizes = {
-  sm: 'min-h-9 px-3 text-xs',
+  sm: 'min-h-10 px-3 text-sm',
   md: 'min-h-11 px-4 text-sm',
   lg: 'min-h-12 px-5 text-sm',
 }
@@ -32,7 +33,7 @@ export function Button({
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+        'inline-flex max-w-full shrink-0 items-center justify-center gap-2 rounded-lg border text-center font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60',
         variants[variant], sizes[size], className,
       )}
     >

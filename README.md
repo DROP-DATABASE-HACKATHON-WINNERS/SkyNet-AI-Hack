@@ -29,6 +29,27 @@ docker build -t template-universal .
 docker run --rm --env-file .env -p 8000:8000 template-universal
 ```
 
+### Компоненты SkyNet Demo
+
+Импортируйте компоненты из `frontend/src/components/ui/index.ts`. `Masthead`, `Hero` и `Container` задают каркас экрана. Для содержимого доступны `Card`, `Button`, поля ввода, `FileDropzone`, `Tabs`, `DataTable`, `MetricCard`, `EmptyState`, `CodeBlock`, `Modal` и `Drawer`. Примеры их использования есть в `frontend/src/App.tsx` и `frontend/src/StudioPanels.tsx`.
+
+```tsx
+import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './components/ui'
+
+<Container className="py-6">
+  <Card>
+    <CardHeader>
+      <CardTitle>Проверка ответа</CardTitle>
+    </CardHeader>
+    <CardContent>
+      <Button onClick={runCheck}>Запустить проверку</Button>
+    </CardContent>
+  </Card>
+</Container>
+```
+
+Общие цвета, шрифты и тени заданы в `frontend/src/styles.css`. Для действий на графитовом фоне у `Button` и `Badge` есть вариант `on-dark`.
+
 ## Деплой в Dokploy на Ubuntu 24.04
 
 1. В проекте **Hackathons** создайте **Application**, подключите Git-репозиторий и выберите ветку хакатона.

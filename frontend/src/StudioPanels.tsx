@@ -1,9 +1,9 @@
-import { Activity, ArrowRight, Braces, CheckCircle2, Clock3, Download, FileText, ListChecks, ScanLine, WandSparkles } from 'lucide-react'
+import { Activity, Braces, CheckCircle2, Clock3, Download, FileText, ListChecks, ScanLine, WandSparkles } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle,
-  DataTable, FileDropzone, Input, MetricCard, Select, Skeleton, Textarea,
+  CodeBlock, DataTable, EmptyState, FileDropzone, Input, MetricCard, Select, Skeleton, Textarea,
 } from './components/ui'
 import type { DataColumn } from './components/ui'
 import { formatDuration, isTextFile, TEXT_LIMIT, TEXT_TYPES } from './studio-api'
@@ -14,9 +14,9 @@ export function RunOutput({ run }: { run: Run }) {
     return <p role="alert" className="rounded-xl bg-error-soft p-4 text-sm leading-relaxed wrap-anywhere text-error">{run.message}</p>
   }
   return (
-    <pre className="max-h-80 overflow-auto rounded-xl border border-line bg-inset p-4 font-mono text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">
+    <CodeBlock>
       {JSON.stringify({ result: run.result }, null, 2)}
-    </pre>
+    </CodeBlock>
   )
 }
 
@@ -97,15 +97,7 @@ export function InferencePanel({
           ) : result ? (
             <RunOutput run={result} />
           ) : (
-            <div className="grid min-h-48 flex-1 place-items-center rounded-xl border border-dashed border-line bg-inset p-5 text-center">
-              <div>
-                <span className="mx-auto grid size-11 place-items-center rounded-xl border border-line bg-surface text-wine">
-                  <Braces aria-hidden="true" className="size-5" />
-                </span>
-                <p className="mt-3 text-sm font-semibold">Пока без результата</p>
-                <p className="mt-1 text-xs text-muted">Запустите инференс, чтобы увидеть ответ API.</p>
-              </div>
-            </div>
+            <EmptyState icon={Braces} title="Пока без результата" description="Запустите инференс, чтобы увидеть ответ API." className="flex-1" />
           )}
         </CardContent>
         {result && !pending && (
@@ -145,7 +137,7 @@ export function BatchPanel({
     {
       id: 'result', label: 'Результат', cell: (row) => (
         <Button size="sm" variant="ghost" onClick={() => onDetails(row)} aria-label={`Открыть результат ${row.name}`}>
-          Открыть <ArrowRight aria-hidden="true" className="size-3.5" />
+          Открыть
         </Button>
       ),
     },
@@ -156,7 +148,7 @@ export function BatchPanel({
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = 'dd-studio-results.json'
+    link.download = 'skynet-results.json'
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }

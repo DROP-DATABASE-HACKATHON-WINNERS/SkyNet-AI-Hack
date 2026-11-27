@@ -9,6 +9,7 @@ const tones = {
   error: 'bg-error-soft text-error',
   info: 'bg-info-soft text-info',
   neutral: 'bg-page text-muted',
+  'on-dark': 'bg-white/10 text-white',
 }
 
 export function Badge({
@@ -33,7 +34,7 @@ export function MetricCard({
         {detail && <p className="mt-1 text-xs leading-relaxed text-muted">{detail}</p>}
       </div>
       {Icon && (
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-rosewash text-wine">
+        <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand-ink">
           <Icon aria-hidden="true" className="size-[18px]" />
         </span>
       )}
@@ -42,5 +43,5 @@ export function MetricCard({
 }
 
 export function Skeleton({ className, ...props }: ComponentPropsWithoutRef<'div'>) {
-  return <div {...props} aria-hidden="true" className={cn('animate-pulse rounded-lg bg-rosewash motion-reduce:animate-none', className)} />
+  return <div {...props} aria-hidden="true" className={cn('animate-pulse rounded-lg bg-brand-soft motion-reduce:animate-none', className)} />
 }
