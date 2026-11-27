@@ -1,0 +1,22 @@
+name: skynet-call-qa
+
+include:
+  - ./api/db/compose.yaml
+
+services:
+  app:
+    build: .
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${SKYNET_DB_NAME:-skynet}
+      PGUSER: ${SKYNET_DB_USER:-skynet}
+      PGPASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
+    ports:
+      - "127.0.0.1:${SKYNET_APP_PORT:-8000}:8000"

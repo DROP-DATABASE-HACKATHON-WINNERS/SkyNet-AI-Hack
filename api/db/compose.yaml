@@ -1,0 +1,38 @@
+name: skynet-call-qa
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${SKYNET_DB_NAME:-skynet}
+      POSTGRES_USER: ${SKYNET_DB_USER:-skynet}
+      POSTGRES_PASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
+    ports:
+      - "127.0.0.1:${SKYNET_DB_PORT:-55432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: redgate/flyway:11.8.2
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/${SKYNET_DB_NAME:-skynet}
+      FLYWAY_USER: ${SKYNET_DB_USER:-skynet}
+      FLYWAY_PASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
+      FLYWAY_DEFAULT_SCHEMA: call_qa
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+      FLYWAY_CLEAN_DISABLED: "true"
+      FLYWAY_VALIDATE_MIGRATION_NAMING: "true"
+    volumes:
+      - ./migrations:/flyway/sql:ro
+    command: migrate
+
+volumes:
+  postgres_data:
