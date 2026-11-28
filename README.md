@@ -22,13 +22,24 @@ npm ci
 npm run dev
 ```
 
-Для запуска приложения, PostgreSQL и миграций выполните из корня репозитория:
+Для запуска приложения, PostgreSQL, миграций и обновления тарифов выполните из корня репозитория:
 
 ```sh
 docker compose up --build -d
 ```
 
 Интерфейс доступен на `http://127.0.0.1:8000`. [Контракт БД и настройки Compose](api/db/README.md).
+
+### Обновление тарифов SkyNet
+
+Контейнер `side_processes` запускает `core/processes/skynet_data_update.py` после миграций. Первый сбор выполняется сразу, следующие — раз в 6 часов. При сбое повтор происходит через 5 минут. Интервалы задаются через `SKYNET_UPDATE_INTERVAL_SECONDS` и `SKYNET_UPDATE_RETRY_SECONDS`.
+
+```sh
+docker compose logs --tail=50 side_processes
+docker compose exec side_processes python -m core.processes.skynet_data_update --once
+```
+
+Подробный состав фактов и границы проверки описаны в [контракте каталога](api/db/README.md#автоматическое-обновление-каталога-skynet).
 
 ### Физическая модель БД
 

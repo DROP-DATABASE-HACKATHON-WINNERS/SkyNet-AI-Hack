@@ -20,3 +20,20 @@ services:
       PGPASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
     ports:
       - "127.0.0.1:${SKYNET_APP_PORT:-8000}:8000"
+
+  side_processes:
+    build:
+      context: .
+      dockerfile: core/processes/Dockerfile
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${SKYNET_DB_NAME:-skynet}
+      PGUSER: ${SKYNET_DB_USER:-skynet}
+      PGPASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
+      SKYNET_UPDATE_INTERVAL_SECONDS: ${SKYNET_UPDATE_INTERVAL_SECONDS:-21600}
+      SKYNET_UPDATE_RETRY_SECONDS: ${SKYNET_UPDATE_RETRY_SECONDS:-300}
+    restart: unless-stopped
