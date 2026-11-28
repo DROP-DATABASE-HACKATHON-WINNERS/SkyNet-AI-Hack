@@ -63,13 +63,18 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
 
     monkeypatch.setattr(review.httpx, "post", post)
     target = recordings.PUBLIC_RECORDING_IDS[0]
+    private_target = "1234567890123-" + "a" * 32
     app = create_app()
     client = TestClient(app, base_url="https://test")
     path = f"/api/review/calls/{target}"
     assert client.get(path).status_code == 401
+    assert client.get(f"/api/calls/{private_target}").status_code == 401
     public_detail = client.get(f"/api/calls/{target}")
     assert len(public_detail.json()["transcript"]) == 1
     assert client.post("/api/calls/session", json={"code": secret}).is_success
+    assert len(client.get(f"/api/calls/{private_target}").json()["transcript"]) == 1
+    private_chat = f"/api/review/calls/{private_target}/chat"
+    assert client.post(private_chat, json={"message": "Что спросил клиент?", "action": "question"}).is_success
     roster = client.post("/api/review/operators/import", json={"csv": "Имя;Email\nТест;test@example.com"})
     assert roster.status_code == 200
     operator_id = roster.json()[0]["id"]

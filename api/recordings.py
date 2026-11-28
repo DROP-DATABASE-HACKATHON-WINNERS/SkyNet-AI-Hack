@@ -25,6 +25,7 @@ router = APIRouter(prefix="/api/calls", tags=["recordings"])
 logger = logging.getLogger(__name__)
 PREFIX = "skynet-ai-hack/raw/recordings/"
 TRANSCRIPT_PREFIX = "skynet-ai-hack/features/transcripts/public/"
+PRIVATE_TRANSCRIPT_PREFIX = "skynet-ai-hack/features/transcripts/private/"
 PUBLIC_RECORDING_IDS = (
     "8204127682709-195f59a7f3c483066f6d370be547c044",
     "8204127691386-adbcdf5c968f259767d176293d3e895f",
@@ -124,26 +125,32 @@ def descriptor(recording_id: str, details: dict) -> dict:
     }
 
 
-def published_transcript(backend: S3Connector, recording_id: str, duration: float):
-    if recording_id not in PUBLIC_RECORDING_IDS:
+def recording_transcript(
+    backend: S3Connector, recording_id: str, duration: float, *, manager: bool = False
+) -> list[PublishedPhrase] | None:
+    if recording_id in PUBLIC_RECORDING_IDS:
+        prefix = TRANSCRIPT_PREFIX
+    elif manager:
+        prefix = PRIVATE_TRANSCRIPT_PREFIX
+    else:
         return None
     try:
-        result = backend.client.get_object(Bucket=backend.bucket, Key=f"{TRANSCRIPT_PREFIX}{recording_id}.json")
+        result = backend.client.get_object(Bucket=backend.bucket, Key=f"{prefix}{recording_id}.json")
         body = result["Body"]
         try:
             limit = 128 * 1024
             if result["ContentLength"] > limit:
-                logger.warning("Published transcript exceeds size limit for %s", recording_id)
+                logger.warning("Transcript exceeds size limit for %s", recording_id)
                 return None
             phrases = published_phrases.validate_json(body.read(limit + 1))
         finally:
             body.close()
     except (BotoCoreError, ClientError, ValidationError) as error:
         if not isinstance(error, ClientError) or s3_error(error).status_code != 404:
-            logger.warning("Published transcript unavailable for %s (%s)", recording_id, type(error).__name__)
+            logger.warning("Transcript unavailable for %s (%s)", recording_id, type(error).__name__)
         return None
     if any(phrase.at > phrase.end or phrase.end > duration for phrase in phrases):
-        logger.warning("Published transcript has invalid timing for %s", recording_id)
+        logger.warning("Transcript has invalid timing for %s", recording_id)
         return None
     return phrases
 
@@ -288,8 +295,9 @@ def get_call(recording_id: str, request: Request, response: Response):
         raise s3_error(error) from error
     response.headers.update(NO_CACHE)
     record = descriptor(recording_id, details)
-    record["transcript"] = published_transcript(backend, recording_id, record["duration"])
-    if unlocked(request, access_secret()):
+    manager = unlocked(request, access_secret())
+    record["transcript"] = recording_transcript(backend, recording_id, record["duration"], manager=manager)
+    if manager:
         record.update(public_review_metadata(manager_catalogue(backend), recording_id))
     return record
 

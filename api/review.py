@@ -11,7 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from api.recordings import NO_CACHE, object_key, published_transcript, require_access, s3_error, storage
+from api.recordings import NO_CACHE, object_key, recording_transcript, require_access, s3_error, storage
 from core.review_store import Catalogue, Operator, Review, operator_id, read_catalogue, review_priority, update_catalogue
 
 router = APIRouter(prefix="/api/review", tags=["manager review"], dependencies=[Depends(require_access)])
@@ -175,7 +175,9 @@ TASKS = {
 @router.post("/calls/{recording_id}/chat")
 def call_chat(recording_id: str, payload: ChatInput, response: Response):
     details = recording_details(recording_id)
-    transcript = published_transcript(storage(), recording_id, float(details.get("Metadata", {}).get("duration", "0")))
+    transcript = recording_transcript(
+        storage(), recording_id, float(details.get("Metadata", {}).get("duration", "0")), manager=True
+    )
     if not transcript:
         raise HTTPException(409, "Расшифровка ещё недоступна.")
     if not payload.router and not ai_enabled():
