@@ -7,6 +7,7 @@ import io
 from redis import Redis
 from rq import Queue, Worker
 from core.analysis import analyze_call
+from core.mono_roles import mono_turns
 from core.product_analysis import label
 from experiments.block2.core import audio_vote, fuse
 
@@ -62,6 +63,9 @@ def transcribe_call(call_id: str) -> None:
                                               word_timestamps=True, vad_filter=True)
             duration = max(duration, info.duration)
             for segment in segments:
+                if channels == 1:
+                    transcript.extend((part, role, None) for part, role in mono_turns(segment))
+                    continue
                 vote = None
                 if classifier:
                     clip = samples[round(segment.start * 16000):round(segment.end * 16000)]
