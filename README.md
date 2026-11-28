@@ -34,9 +34,13 @@ docker compose up --build -d
 
 PostgreSQL хранит версии транскриптов, пословные таймкоды, результаты анализа, решения ревью и версии писем. Записи MP3 хранятся в RustFS S3. [Описание физической модели и ERD](api/db/README.md#физическая-модель-предметной-области).
 
-### Компоненты SkyNet Demo
+### Интерфейс анализа звонков SkyNet
 
-Импортируйте компоненты из `frontend/src/components/ui/index.ts`. `Masthead`, `Hero` и `Container` задают каркас экрана. Для содержимого доступны `Card`, `Button`, поля ввода, `FileDropzone`, `Tabs`, `DataTable`, `MetricCard`, `EmptyState`, `CodeBlock`, `Modal` и `Drawer`. Примеры их использования есть в `frontend/src/App.tsx` и `frontend/src/StudioPanels.tsx`.
+В комплекте синтетический звонок с двумя голосами, разметкой реплик и слов и примерами замечаний. Добавленные MP3 и WAV обрабатываются в браузере до 30 МБ на файл. Для WAV автоматически создаётся MP3. Добавленные записи, история чата и настройки, включая API-ключ, хранятся в памяти до перезагрузки страницы.
+
+`analyzeCall` и `askAboutCall` в `frontend/src/calls/call-data.ts` — точки подключения серверного анализа, транскрипции и чата. Сейчас первая вызывается при добавлении записи и сообщает, что сервис недоступен, а вторая отвечает по готовым данным демонстрационного звонка. Провайдер, URL, модель, API-ключ и тайм-аут в технических настройках пока задают конфигурацию прототипа.
+
+Общие компоненты импортируются из `frontend/src/components/ui/index.ts`. Плеер, экран звонка и диалоги настроек и чата лежат в `frontend/src/calls/`.
 
 ```tsx
 import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './components/ui'
@@ -53,7 +57,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './c
 </Container>
 ```
 
-Общие цвета, шрифты и тени заданы в `frontend/src/styles.css`. Для действий на графитовом фоне у `Button` и `Badge` есть вариант `on-dark`.
+Общие цвета, шрифты и тени заданы в `frontend/src/styles.css`. Браузерный MP3-кодировщик — [@breezystack/lamejs](https://github.com/shijinyu/lamejs) под LGPL-3.0, он собирается в отдельный Web Worker.
 
 ## Деплой в Dokploy на Ubuntu 24.04
 
