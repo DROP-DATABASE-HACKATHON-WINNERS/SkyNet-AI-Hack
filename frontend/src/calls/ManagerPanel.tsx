@@ -38,19 +38,20 @@ export function OperatorImportDialog({ onClose, onImported }: { onClose: () => v
 }
 
 type ManagerPanelProps = {
-  workspace: ReviewWorkspace; draft: Draft; hasTranscript: boolean; busy: boolean
+  workspace: ReviewWorkspace; draft: Draft; hasTranscript: boolean; busy: boolean; demo?: boolean
   mail: MailSettings; onMailSettings: () => void
   onChange: (draft: Draft) => void; onSave: () => void; onSend: () => void; onReview: () => void
   onRegenerateSummary: () => void; onJump?: (at: number) => void
 }
 
-export function ManagerPanel({ workspace, draft, hasTranscript, busy, mail, onMailSettings, onChange, onSave, onSend, onReview, onRegenerateSummary, onJump }: ManagerPanelProps) {
+export function ManagerPanel({ workspace, draft, hasTranscript, busy, demo, mail, onMailSettings, onChange, onSave, onSend, onReview, onRegenerateSummary, onJump }: ManagerPanelProps) {
   const [confirm, setConfirm] = useState(false)
   const { review } = workspace
   const operator = workspace.operators.find(item => item.id === draft.operatorId)
-  const dirty = ['operatorId', 'summary', 'subject', 'body'].some(key => draft[key as keyof Draft] !== review[key as keyof Draft])
+  const recipient = demo ? draft.demoRecipient : operator?.email
+  const dirty = (['operatorId', 'demoRecipient', 'summary', 'subject', 'body'] as const).some(key => draft[key] !== review[key])
   const hasMail = Boolean(mail.provider && mail.sender.trim() && mail.password)
-  const canSend = workspace.mailConfigured && (!workspace.requiresMailProfile || hasMail) && operator && draft.subject.trim() && draft.body.trim()
+  const canSend = workspace.mailConfigured && (!workspace.requiresMailProfile || hasMail) && recipient && draft.subject.trim() && draft.body.trim()
     && !dirty && !['sending', 'sent', 'unknown'].includes(review.delivery ?? '')
   return <Card className="call-section" aria-labelledby="manager-panel-title">
     <div className="section-title"><span className="section-icon"><Mail className="size-5" aria-hidden="true" /></span><h2 id="manager-panel-title">Разбор и обратная связь</h2>
@@ -69,11 +70,18 @@ export function ManagerPanel({ workspace, draft, hasTranscript, busy, mail, onMa
       <p className="text-sm text-muted">{item.detail}</p><p className="text-sm">{item.improvement}</p>
     </li>)}</ul>}
     <div className="grid gap-3">
-      <label className="grid gap-2 text-sm font-semibold">Оператор
-        <Select value={draft.operatorId ?? ''} disabled={busy} onChange={event => onChange({ ...draft, operatorId: event.currentTarget.value || null })}>
-          <option value="">Не назначен</option>{workspace.operators.map(item => <option key={item.id} value={item.id}>{item.name} · {item.email}</option>)}
-        </Select>
-      </label>
+      {demo ? (
+        <label className="grid gap-2 text-sm font-semibold">Email для тестового письма
+          <Input type="email" maxLength={254} placeholder="Ваш email" value={draft.demoRecipient ?? ''} disabled={busy}
+            onChange={event => onChange({ ...draft, demoRecipient: event.currentTarget.value.trim() || null })} />
+        </label>
+      ) : (
+        <label className="grid gap-2 text-sm font-semibold">Оператор
+          <Select value={draft.operatorId ?? ''} disabled={busy} onChange={event => onChange({ ...draft, operatorId: event.currentTarget.value || null })}>
+            <option value="">Не назначен</option>{workspace.operators.map(item => <option key={item.id} value={item.id}>{item.name} · {item.email}</option>)}
+          </Select>
+        </label>
+      )}
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor="review-summary" className="text-sm font-semibold">Резюме для руководителя</label>
@@ -86,7 +94,7 @@ export function ManagerPanel({ workspace, draft, hasTranscript, busy, mail, onMa
       <label className="grid gap-2 text-sm font-semibold">Тема письма
         <Input maxLength={180} value={draft.subject} disabled={busy} onChange={event => onChange({ ...draft, subject: event.currentTarget.value })} />
       </label>
-      <label className="grid gap-2 text-sm font-semibold">Письмо оператору
+      <label className="grid gap-2 text-sm font-semibold">{demo ? 'Тестовое письмо' : 'Письмо оператору'}
         <Textarea rows={8} maxLength={16000} value={draft.body} disabled={busy} onChange={event => onChange({ ...draft, body: event.currentTarget.value })} />
       </label>
       <div className="flex flex-wrap items-center gap-2">
@@ -99,11 +107,11 @@ export function ManagerPanel({ workspace, draft, hasTranscript, busy, mail, onMa
       {review.delivery === 'failed' && <p className="text-sm text-error" role="status">Почтовый сервис отклонил письмо.</p>}
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" disabled={busy || !dirty} onClick={onSave}><Save className="size-4" aria-hidden="true" /> Сохранить</Button>
-        <Button disabled={busy || !canSend} onClick={() => setConfirm(true)}><Mail className="size-4" aria-hidden="true" /> Отправить письмо</Button>
+        <Button disabled={busy || !canSend} onClick={() => setConfirm(true)}><Mail className="size-4" aria-hidden="true" /> {demo ? 'Отправить тестовое письмо' : 'Отправить письмо'}</Button>
       </div>
     </div>
     <Modal open={confirm} onClose={() => setConfirm(false)} title="Отправить обратную связь?">
-      <p className="mb-4 break-words text-sm">Получатель {operator?.name} ({operator?.email}).</p>
+      <p className="mb-4 break-words text-sm">Получатель {operator ? `${operator.name} (${recipient})` : recipient}.</p>
       {hasMail && <p className="mb-4 break-words text-sm">Отправитель {mail.sender}{mail.signature.trim() && '. Подпись будет добавлена к письму.'}</p>}
       <Button disabled={!canSend} onClick={() => { setConfirm(false); onSend() }}>Подтвердить отправку</Button>
     </Modal>

@@ -228,3 +228,38 @@ def test_browser_admin_isolated_and_can_send_from_own_mailbox(monkeypatch):
     assert captured[0].get_content().strip() == "Текст\n\nС уважением"
     assert CATALOGUE_KEY not in backend.client.catalogues
     assert all(b"application-password" not in contents for _, contents in backend.client.catalogues.values())
+
+
+def test_demo_annotations_and_test_email_are_scoped_to_browser(monkeypatch):
+    configure_backend(monkeypatch)
+    monkeypatch.delenv("FEEDBACK_SERVICE_URL", raising=False)
+    monkeypatch.delenv("FEEDBACK_SERVICE_TOKEN", raising=False)
+    sent = []
+    monkeypatch.setattr(review, "deliver_message", sent.append)
+    app = create_app()
+    client = TestClient(app, base_url="https://test")
+    second = TestClient(app, base_url="https://test")
+    for browser in (client, second):
+        assert browser.post("/api/calls/workspace").json()["unlocked"]
+    path = "/api/review/calls/demo"
+    initial = client.get(path).json()["review"]
+    assert len(initial["findings"]) == 2
+    assert initial["demoRecipient"] is None
+    finding = initial["findings"][0]
+    edited = client.patch(path + "/annotations", json={"action": "dismiss_finding", "id": finding["id"]}).json()
+    assert len(edited["findings"]) == 1
+    assert edited["priorityScore"] < initial["priorityScore"]
+    selected = {"phrase": 0, "start": 0, "end": 12, "text": "Здравствуйте"}
+    assert client.patch(path + "/annotations", json={"action": "add_mark", "ranges": [selected]}).is_success
+    assert client.get(path).json()["review"]["marks"][0]["ranges"] == [selected]
+    assert second.get(path).json()["review"] == initial
+
+    mail = {"mail": {"provider": "yandex", "sender": "sender@yandex.ru", "password": "fake-app-password"}}
+    assert client.post(path + "/send", json=mail).status_code == 422
+    draft = {"demoRecipient": "test@example.com", "subject": initial["subject"], "body": initial["body"]}
+    assert client.put(path, json=draft).is_success
+    assert client.post(path + "/send", json=mail).json()["delivery"] == "sent"
+    assert sent[0].recipient == "test@example.com" and sent[0].subject == initial["subject"]
+    assert client.post(path + "/send", json=mail).status_code == 409
+    real = f"/api/review/calls/{recordings.PUBLIC_RECORDING_IDS[0]}"
+    assert client.put(real, json=draft).status_code == 422

@@ -4,7 +4,7 @@ export type TranscriptRange = { phrase: number; start: number; end: number; text
 export type TranscriptMark = { id: string; ranges: TranscriptRange[] }
 export type AnnotationEdit = { action: 'add_mark'; ranges: TranscriptRange[] }
   | { action: 'remove_mark' | 'dismiss_finding' | 'restore_finding'; id: string }
-export type Draft = { operatorId: string | null; summary: string; subject: string; body: string }
+export type Draft = { operatorId: string | null; demoRecipient: string | null; summary: string; subject: string; body: string }
 export type Review = Draft & {
   priorityScore: number | null; findings: ReviewFinding[]; dismissedFindings: ReviewFinding[];
   marks: TranscriptMark[]; delivery: string | null

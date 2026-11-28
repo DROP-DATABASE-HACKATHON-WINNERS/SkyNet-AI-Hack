@@ -36,6 +36,7 @@ def identify_finding(finding: dict) -> dict:
 
 class Review(BaseModel):
     operatorId: str | None = None
+    demoRecipient: str | None = None
     priorityScore: int | None = None
     summary: str = ""
     subject: str = ""

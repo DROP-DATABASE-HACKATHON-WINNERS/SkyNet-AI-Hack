@@ -4,6 +4,8 @@ import io
 import json
 import os
 import re
+from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -12,8 +14,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from api.recordings import NO_CACHE, object_key, recording_transcript, require_workspace, s3_error, storage
-from core.mail_settings import MailProfile
+from api.recordings import NO_CACHE, PublishedPhrase, object_key, recording_transcript, require_workspace, s3_error, storage
+from core.mail_settings import MailAddress, MailProfile
 from core.review_store import (
     Catalogue, Operator, Review, TranscriptMark, TranscriptRange, identify_finding,
     operator_id, read_catalogue, review_priority, update_catalogue,
@@ -23,6 +25,8 @@ from pipelines.feedback_service import Delivery, deliver_message
 router = APIRouter(prefix="/api/review", tags=["call review"])
 Workspace = Annotated[str | None, Depends(require_workspace)]
 EMAIL = re.compile(r"[^\s@,;<>]+@[^\s@,;<>.]+(?:\.[^\s@,;<>.]+)+")
+DEMO_ID = "demo"
+DEMO_SOURCE = Path(__file__).resolve().parents[1] / "frontend/src/calls/demo-call.json"
 
 
 class OperatorImport(BaseModel):
@@ -31,6 +35,7 @@ class OperatorImport(BaseModel):
 
 class DraftInput(BaseModel):
     operatorId: str | None = None
+    demoRecipient: MailAddress | None = None
     summary: str = Field(default="", max_length=6000)
     subject: str = Field(default="", max_length=180, pattern=r"^[^\r\n]*$")
     body: str = Field(default="", max_length=16_000)
@@ -111,7 +116,32 @@ def recording_details(recording_id: str, workspace: str | None) -> dict:
         raise s3_error(error) from error
 
 
+@lru_cache(maxsize=1)
+def demo_review_data() -> tuple[list[PublishedPhrase], Review]:
+    data = json.loads(DEMO_SOURCE.read_text(encoding="utf-8"))
+    transcript = [PublishedPhrase.model_validate(item) for item in data["transcript"]]
+    findings = [{**item, "at": transcript[item["phrase"]].at, "end": transcript[item["phrase"]].end}
+                for item in data["findings"]]
+    review = Review(summary=data["summary"], subject=data["subject"], body=data["body"],
+                    priorityScore=score_findings(findings), findings=findings)
+    return transcript, review
+
+
+def review_for(state: Catalogue, recording_id: str) -> Review:
+    stored = state.reviews.get(recording_id)
+    if stored is not None:
+        return stored
+    return demo_review_data()[1] if recording_id == DEMO_ID else Review()
+
+
+def require_review_recording(recording_id: str, workspace: str | None) -> None:
+    if recording_id != DEMO_ID:
+        recording_details(recording_id, workspace)
+
+
 def transcript_for_review(recording_id: str, workspace: str | None):
+    if recording_id == DEMO_ID:
+        return demo_review_data()[0]
     details = recording_details(recording_id, workspace)
     transcript = recording_transcript(
         storage(), recording_id, float(details.get("Metadata", {}).get("duration", "0")), manager=True, workspace=workspace
@@ -169,26 +199,32 @@ def import_operators(payload: OperatorImport, response: Response, workspace: Wor
 
 @router.get("/calls/{recording_id}")
 def get_review(recording_id: str, response: Response, workspace: Workspace):
-    recording_details(recording_id, workspace)
+    require_review_recording(recording_id, workspace)
     state = catalogue(workspace)
     response.headers.update(NO_CACHE)
-    return {"review": state.reviews.get(recording_id, Review()), "operators": list(state.operators.values()),
+    return {"review": review_for(state, recording_id), "operators": list(state.operators.values()),
             "aiConfigured": not workspace and ai_enabled(), "mailConfigured": True,
             "requiresMailProfile": bool(workspace) or not mail_enabled()}
 
 
 @router.put("/calls/{recording_id}")
 def save_draft(recording_id: str, payload: DraftInput, response: Response, workspace: Workspace):
-    recording_details(recording_id, workspace)
+    require_review_recording(recording_id, workspace)
+    if recording_id != DEMO_ID and payload.demoRecipient:
+        raise HTTPException(422, "Отдельный получатель доступен только для демо-звонка.")
+    if recording_id == DEMO_ID and payload.operatorId:
+        raise HTTPException(422, "Для демо-звонка укажите адрес тестового письма.")
 
     def update(state: Catalogue):
         if payload.operatorId and payload.operatorId not in state.operators:
             raise HTTPException(422, "Выберите оператора из справочника.")
-        current = state.reviews.get(recording_id, Review())
+        current = review_for(state, recording_id)
         if current.delivery == "sending":
             raise HTTPException(409, "Дождитесь завершения отправки.")
         changes = payload.model_dump()
-        if (current.operatorId, current.subject, current.body) != (payload.operatorId, payload.subject, payload.body):
+        if (current.operatorId, current.demoRecipient, current.subject, current.body) != (
+            payload.operatorId, payload.demoRecipient, payload.subject, payload.body
+        ):
             changes.update(delivery=None, messageId=None)
         state.reviews[recording_id] = current.model_copy(update=changes)
 
@@ -217,10 +253,10 @@ def edit_annotations(
                 raise HTTPException(409, "Расшифровка изменилась. Обновите страницу и выделите текст заново.")
         mark = TranscriptMark(id=uuid4().hex, ranges=payload.ranges)
     else:
-        recording_details(recording_id, workspace)
+        require_review_recording(recording_id, workspace)
 
     def update(state: Catalogue):
-        current = state.reviews.get(recording_id, Review())
+        current = review_for(state, recording_id)
         if mark is not None:
             if any(existing.ranges == mark.ranges for existing in current.marks):
                 return
@@ -266,7 +302,7 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
     model = payload.router.model if payload.router else os.environ["REVIEW_LLM_MODEL"]
     key = payload.router.apiKey if payload.router else os.environ["REVIEW_LLM_API_KEY"]
     source = [{"phrase": index, **item.model_dump()} for index, item in enumerate(transcript)]
-    current_review = catalogue(workspace).reviews.get(recording_id, Review())
+    current_review = review_for(catalogue(workspace), recording_id)
     marks = [[{"phrase": part.phrase, "at": transcript[part.phrase].at, "start": part.start, "end": part.end, "text": part.text[:300]}
               for part in mark.ranges
               if part.phrase < len(transcript) and transcript[part.phrase].text[part.start:part.end] == part.text]
@@ -303,7 +339,7 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
         raise HTTPException(502, "AI-провайдер не вернул резюме.")
     if payload.action == "summary" and payload.persistSummary:
         def save_summary(state: Catalogue):
-            latest = state.reviews.get(recording_id, Review())
+            latest = review_for(state, recording_id)
             if any(getattr(latest, field) != getattr(current_review, field)
                    for field in ("summary", "marks", "findings", "dismissedFindings")):
                 raise HTTPException(409, "Разметка или резюме изменились. Повторите перегенерацию.")
@@ -321,7 +357,7 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
             findings.append(identify_finding({**item.model_dump(), "at": phrase.at, "end": phrase.end}))
 
         def save_findings(state: Catalogue):
-            review = state.reviews.get(recording_id, Review())
+            review = review_for(state, recording_id)
             dismissed_phrases = {item["phrase"] for item in review.dismissedFindings}
             active = {item["id"]: item for item in findings
                       if item["kind"] != "error" or item["phrase"] not in dismissed_phrases}
@@ -342,9 +378,16 @@ class SendFeedbackInput(BaseModel):
     mail: MailProfile | None = None
 
 
+def feedback_recipient(state: Catalogue, review: Review, recording_id: str) -> str | None:
+    if recording_id == DEMO_ID:
+        return review.demoRecipient
+    operator = state.operators.get(review.operatorId or "")
+    return operator.email if operator else None
+
+
 @router.post("/calls/{recording_id}/send")
 def send_feedback(recording_id: str, response: Response, workspace: Workspace, payload: SendFeedbackInput | None = None):
-    recording_details(recording_id, workspace)
+    require_review_recording(recording_id, workspace)
     mail = payload.mail if payload else None
     external_mail = mail_enabled()
     if not mail and (workspace or not external_mail):
@@ -355,19 +398,20 @@ def send_feedback(recording_id: str, response: Response, workspace: Workspace, p
         connection["password"] = mail.password.get_secret_value()
 
     def reserve(state: Catalogue):
-        review = state.reviews.get(recording_id, Review())
-        operator = state.operators.get(review.operatorId or "")
-        if not operator or not review.subject.strip() or not review.body.strip():
-            raise HTTPException(422, "Назначьте оператора и сохраните тему и текст письма.")
+        review = review_for(state, recording_id)
+        recipient = feedback_recipient(state, review, recording_id)
+        if not recipient or not review.subject.strip() or not review.body.strip():
+            message = "Сохраните адрес получателя, тему и текст тестового письма." if recording_id == DEMO_ID else "Назначьте оператора и сохраните тему и текст письма."
+            raise HTTPException(422, message)
         if review.delivery in {"sending", "sent", "unknown"}:
             raise HTTPException(409, "Это письмо уже отправляется, отправлено или его статус уточняется.")
-        digest = hashlib.sha256(json.dumps([workspace, recording_id, operator.email, review.subject, review.body]).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps([workspace, recording_id, recipient, review.subject, review.body]).encode()).hexdigest()
         state.reviews[recording_id] = review.model_copy(update={"delivery": "sending", "messageId": digest})
 
     reserved = persist(reserve, workspace)
     review = reserved.reviews[recording_id]
-    operator = reserved.operators[review.operatorId]
-    message = {"recipient": operator.email, "subject": review.subject, "body": review.body + signature,
+    recipient = feedback_recipient(reserved, review, recording_id)
+    message = {"recipient": recipient, "subject": review.subject, "body": review.body + signature,
                "message_id": review.messageId, "connection": connection}
     delivery = "unknown"
     try:

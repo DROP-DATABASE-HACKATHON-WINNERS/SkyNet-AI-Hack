@@ -153,7 +153,7 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
             {groupTurns(transcript).map((turn) => {
               const { at, speaker } = turn[0]
               const emotions = [...new Set(turn.flatMap(({ emotion }) => emotion ? [emotion] : []))]
-              const issues = [...new Set(turn.flatMap(({ issue }) => issue ? [issue] : []))]
+              const issues = annotations ? [] : [...new Set(turn.flatMap(({ issue }) => issue ? [issue] : []))]
               const errors = findings.filter(item => item.kind === 'error' && turn.some(phrase => phrase.index === item.phrase))
               return (
                 <div className="transcript-turn" key={at}>
@@ -164,7 +164,7 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
                   </div>
                   <p className="turn-text">
                     {turn.map(({ index, at, end, text, issue }) => {
-                      const problem = issue || errors.find(item => item.phrase === index)?.title
+                      const problem = annotations ? errors.find(item => item.phrase === index)?.title : issue
                       const className = `transcript-phrase${problem ? ' phrase-issue' : ''}${position >= at && position < end ? ' phrase-active' : ''}`
                       const parts = markedPhrase(text, highlights.filter(part => part.phrase === index))
                       return <span key={index}>

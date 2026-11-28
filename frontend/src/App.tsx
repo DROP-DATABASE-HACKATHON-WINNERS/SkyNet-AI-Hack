@@ -27,6 +27,14 @@ function initialRoute() {
   return readRoute()
 }
 
+function updateDemoCall(call: CallRecord, review: Review): CallRecord {
+  if (!call.demo || call.analysis.status !== 'ready') return call
+  return {
+    ...call, priorityScore: review.priorityScore,
+    analysis: { status: 'ready', result: { ...call.analysis.result, summary: review.summary, findings: review.findings } },
+  }
+}
+
 function UploadDialog({ open, onClose, onAdd }: { open: boolean; onClose: () => void; onAdd: (file: File) => Promise<void> }) {
   const [files, setFiles] = useState<File[]>([])
   const [busy, setBusy] = useState(false)
@@ -79,10 +87,11 @@ export default function App() {
   const previousRoute = useRef(route)
   const routeId = route.page === 'call' ? route.id : undefined
   const call = calls.find(({ id }) => id === routeId)
-  const managedCallId = access?.unlocked && call && !call.demo ? call.id : undefined
+  const managedCallId = access?.unlocked && call ? call.id : undefined
   const manager = reviewState?.id === managedCallId ? reviewState : null
   const routerCredentials = settings.provider === 'routerai' && settings.model.trim() && settings.apiKey.trim()
     ? { model: settings.model.trim(), apiKey: settings.apiKey.trim() } : undefined
+  const aiConfigured = Boolean(manager?.workspace.aiConfigured || routerCredentials)
   const hasDetails = Boolean(call?.demo || call?.transcript !== undefined)
   const canReadRecordings = access?.unlocked || access?.publicAvailable
 
@@ -109,7 +118,11 @@ export default function App() {
     if (!managedCallId) return
     let mounted = true
     void getReview(managedCallId).then(workspace => {
-      if (mounted) setReviewState({ id: managedCallId, workspace, draft: workspace.review })
+      if (!mounted) return
+      setReviewState({ id: managedCallId, workspace, draft: workspace.review })
+      if (managedCallId === demoCall.id) {
+        setCalls(current => current.map(item => updateDemoCall(item, workspace.review)))
+      }
     }).catch((error: Error) => { if (mounted) toast.error(error.message) })
     return () => { mounted = false }
   }, [managedCallId])
@@ -155,9 +168,11 @@ export default function App() {
   function applyReview(id: string, review: Review) {
     setReviewState(current => current?.id === id ? { ...current, workspace: { ...current.workspace, review } } : current)
     const operator = manager?.workspace.operators.find(item => item.id === review.operatorId)
-    setCalls(current => current.map(item => item.id === id ? {
-      ...item, operatorId: review.operatorId, operatorName: operator?.name, priorityScore: review.priorityScore,
-    } : item))
+    setCalls(current => current.map(item => {
+      if (item.id !== id) return item
+      if (item.demo) return updateDemoCall(item, review)
+      return { ...item, operatorId: review.operatorId, operatorName: operator?.name, priorityScore: review.priorityScore }
+    }))
   }
 
   async function runReviewChat(action: ChatAction, message: string, history: ChatMessage[], persistSummary = false) {
@@ -247,9 +262,9 @@ export default function App() {
           loading={loadingCatalog} notice={storageError || (access && !access.configured && !access.publicAvailable ? 'Хранилище записей ещё не настроено. Доступен демонстрационный звонок.' : undefined)} /> :
           call ? <CallDetail key={call.id} call={call} playback={playback} onChat={() => setDialog('chat')}
             annotations={manager ? { review: manager.workspace.review, busy: reviewBusy, edit: editAnnotations } : undefined}
-            managerPanel={manager ? <ManagerPanel workspace={{ ...manager.workspace, aiConfigured: manager.workspace.aiConfigured || Boolean(routerCredentials) }} draft={manager.draft} busy={reviewBusy}
-              mail={mail} onMailSettings={() => setDialog('settings')}
-              hasTranscript={Boolean(call.transcript?.length)} onJump={at => playback.current?.jump(at)}
+            managerPanel={manager ? <ManagerPanel workspace={{ ...manager.workspace, aiConfigured }} draft={manager.draft} busy={reviewBusy}
+              demo={call.demo} mail={mail} onMailSettings={() => setDialog('settings')}
+              hasTranscript={Boolean(call.transcript?.length || call.demo)} onJump={at => playback.current?.jump(at)}
               onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
               onSave={() => void updateReview('save')} onSend={() => void updateReview('send')} onReview={() => void updateReview('review')}
               onRegenerateSummary={() => void updateReview('summary')} /> : undefined} /> : (
@@ -272,7 +287,7 @@ export default function App() {
         toast.success('Настройки сохранены для этой сессии')
       }} />
       {call && <CallChat key={call.id} open={dialog === 'chat'} call={call} settings={settings} messages={chats[call.id] ?? []}
-        onAction={manager ? runReviewChat : undefined}
+        onAction={manager && (!call.demo || aiConfigured) ? runReviewChat : undefined}
         annotationCount={manager ? manager.workspace.review.marks.length + manager.workspace.review.dismissedFindings.length : 0}
         onClose={() => setDialog(null)} onAppend={(message) => setChats((current) => ({ ...current, [call.id]: [...(current[call.id] ?? []), message] }))}
       />}
