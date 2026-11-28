@@ -1,15 +1,37 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections.abc import Sequence
 
+import httpx
+
 from core.models import Call, Finding, TariffOffer, TranscriptSegment
+
+logger = logging.getLogger(__name__)
 
 QUESTION_WORDS = ("сколько", "какая цена", "после акции", "адрес", "когда", "можно ли", "есть ли")
 AFFIRMATIVE = ("да", "верно", "правильно", "всё верно", "все верно", "именно так")
 REPEAT_SIGNALS = ("я пока хотел", "я спрашивал", "а вопрос", "вы не ответили", "так сколько", "я хотел узнать")
 
+
+def analyze_for_editor(call, session):
+    """Keep an uploaded transcript available when a configured model is offline."""
+    manual = call.processing_stage == "manual_transcript"
+    try:
+        with session.begin_nested():
+            findings = analyze_call(call, session)
+    except (httpx.HTTPError, ValueError) as error:
+        logger.warning("Analysis failed for call %s (%s)", call.id, type(error).__name__)
+        call.processing_status = "failed"
+        call.processing_stage = "manual_transcript" if manual else "analysis"
+        call.processing_error = "Анализ не завершён. Проверьте каталог и настройки моделей, затем повторите анализ."
+        return []
+    call.processing_status = "analysis_ready"
+    call.processing_stage = "manual_transcript" if manual else "analyzed"
+    call.processing_error = None
+    return findings
 
 def _contains_address(text: str) -> bool:
     return bool(re.search(r"\b(дом|улиц|проспект|переул|ленин|лесн|адрес)\b", text.casefold()))

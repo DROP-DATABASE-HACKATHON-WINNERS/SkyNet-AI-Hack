@@ -13,6 +13,7 @@ export const demoCall: CallRecord = {
   fileName: 'demo-call.mp3',
   audio: `${import.meta.env.BASE_URL}demo-call.mp3`,
   duration: 28.74,
+  operatorName: 'Ирина (демо)',
   demo: true,
   analysis: {
     status: 'ready',

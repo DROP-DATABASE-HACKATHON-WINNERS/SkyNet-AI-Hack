@@ -1,5 +1,6 @@
 import { ArrowLeft, AudioLines, CircleAlert, FileText, MessageSquare, Sparkles } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useImperativeHandle, useRef, useState } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { Badge, Button, Card, EmptyState } from '../components/ui'
 import { CallPlayer } from './CallPlayer'
 import { callDate, timecode } from './call-data'
@@ -53,30 +54,31 @@ function groupTurns(transcript: Utterance[]) {
   return turns
 }
 
-function Transcript({ analysis, position, onJump }: { analysis: AnalysisState; position: number; onJump: (time: number) => void }) {
+function Transcript({ analysis, published, operatorName, position, onJump }: { analysis: AnalysisState; published?: Utterance[] | null; operatorName?: string | null; position: number; onJump: (time: number) => void }) {
   const [showEmotions, setShowEmotions] = useState(false)
-  const transcript = analysis.status === 'ready' ? analysis.result.transcript : []
+  const transcript = analysis.status === 'ready' ? analysis.result.transcript : published ?? []
 
   return (
     <Card className="call-section" aria-labelledby="transcript-title">
       <div className="transcript-head">
         <div className="section-title"><span className="section-icon"><FileText aria-hidden="true" className="size-5" /></span><h2 id="transcript-title">Транскрипция</h2></div>
-        {transcript.length > 0 && (
+        {transcript.some(({ emotion }) => Boolean(emotion)) && (
           <label className="emotion-toggle"><input type="checkbox" checked={showEmotions} onChange={(event) => setShowEmotions(event.currentTarget.checked)} /> Эмоции</label>
         )}
       </div>
       {transcript.length > 0 ? (
         <>
+          {published?.length ? <p className="text-sm text-muted">Автоматическая расшифровка. Персональные данные в тексте скрыты.</p> : null}
           <p className="text-sm text-muted">Нажмите на предложение, чтобы прослушать его с начала.</p>
           <div className="transcript-prose">
             {groupTurns(transcript).map((turn) => {
               const { at, speaker } = turn[0]
-              const emotions = [...new Set(turn.map(({ emotion }) => emotion))]
+              const emotions = [...new Set(turn.flatMap(({ emotion }) => emotion ? [emotion] : []))]
               const issues = [...new Set(turn.flatMap(({ issue }) => issue ? [issue] : []))]
               return (
                 <div className="transcript-turn" key={at}>
                   <div className="turn-byline">
-                    <span className={speaker === 'Клиент' ? 'speaker speaker-client' : 'speaker'}>{speaker}</span>
+                    <span className={speaker === 'Клиент' ? 'speaker speaker-client' : 'speaker'}>{speaker === 'Оператор' && operatorName ? `${operatorName} · оператор` : speaker}</span>
                     <span className="turn-time">{timecode(at)}</span>
                     {showEmotions && emotions.map((emotion) => <Badge key={emotion} variant={emotion === 'напряжённо' ? 'warning' : emotion === 'спокойно' ? 'success' : 'neutral'}>{emotion}</Badge>)}
                   </div>
@@ -101,7 +103,11 @@ function Transcript({ analysis, position, onJump }: { analysis: AnalysisState; p
   )
 }
 
-export function CallDetail({ call, onChat }: { call: CallRecord; onChat: () => void }) {
+export type CallPlayback = { jump: (at: number) => void }
+
+export function CallDetail({ call, onChat, playback, managerPanel }: {
+  call: CallRecord; onChat: () => void; playback?: Ref<CallPlayback>; managerPanel?: ReactNode
+}) {
   const audio = useRef<HTMLAudioElement>(null)
   const [position, setPosition] = useState(0)
   const [error, setError] = useState('')
@@ -114,6 +120,8 @@ export function CallDetail({ call, onChat }: { call: CallRecord; onChat: () => v
     void element.play().catch(() => setError('Не удалось воспроизвести этот фрагмент.'))
   }
 
+  useImperativeHandle(playback, () => ({ jump }))
+
   return (
     <article className="call-detail">
       <div className="call-heading">
@@ -122,6 +130,7 @@ export function CallDetail({ call, onChat }: { call: CallRecord; onChat: () => v
           <h1>{call.title}</h1>
           <div className="call-meta">
             <time dateTime={call.date}>{callDate.format(new Date(call.date))}</time>
+            {call.operatorName && <span>{call.operatorName}</span>}
             {call.demo ? <Badge variant="info">Демо-звонок</Badge> : <Badge variant="neutral">{call.converted ? 'WAV → MP3' : 'MP3'}</Badge>}
           </div>
         </div>
@@ -130,8 +139,8 @@ export function CallDetail({ call, onChat }: { call: CallRecord; onChat: () => v
         </Button>
       </div>
       <CallPlayer call={call} audio={audio} position={position} onPosition={setPosition} error={error} onError={setError} />
-      <IssueSummary analysis={call.analysis} onJump={jump} />
-      <Transcript analysis={call.analysis} position={position} onJump={jump} />
+      {managerPanel || <IssueSummary analysis={call.analysis} onJump={jump} />}
+      <Transcript analysis={call.analysis} published={call.transcript} operatorName={call.operatorName} position={position} onJump={jump} />
     </article>
   )
 }

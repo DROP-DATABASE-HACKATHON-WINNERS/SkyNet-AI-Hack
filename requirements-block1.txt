@@ -1,0 +1,19 @@
+# Optional Windows x64 / stable CPython 3.11 Block 1 stack.
+# Pins match the inspected local .venv; this is not a full transitive lock.
+# Install stable torch/torchaudio 2.8.0 from the cu128 index first (README).
+# External prerequisites: NVIDIA driver, CUDA DLLs on PATH, ffmpeg AND ffprobe.
+-r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0+cu128
+torchaudio==2.8.0+cu128
+faster-whisper==1.2.1
+ctranslate2==4.9.1
+pyannote.audio==4.0.3
+torchcodec==0.7.0
+av==18.1.1
+soundfile==0.14.0
+numpy==2.4.6
+huggingface-hub==2.5.0
+redis==6.4.0
+rq==2.12.0
+python-dotenv[cli]==1.2.4

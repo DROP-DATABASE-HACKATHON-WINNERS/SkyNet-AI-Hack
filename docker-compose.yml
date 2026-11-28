@@ -25,12 +25,14 @@ services:
       EMOTION_AUDIO_MODEL: ${EMOTION_AUDIO_MODEL:-}
       TARIFF_READER_PASSWORD: ${TARIFF_READER_PASSWORD:-skynet_reader_local}
       SKYNET_PRODUCT_DB: "1"
+      SKYNET_WORKSPACE_ENABLED: "1"
       REDIS_URL: redis://redis:6379/0
       BLOCK3_POLICY_VERSION: ${BLOCK3_POLICY_VERSION:-review-v1}
       BLOCK3_POLICY_PROMPT: ${BLOCK3_POLICY_PROMPT:-Проверяй полноту ответов, точность тарифных условий и эмпатию по репликам.}
       ASR_MODEL: ${ASR_MODEL:-tiny}
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
       LOCAL_AUDIO_DIR: /app/data/audio
+      FEEDBACK_SERVICE_URL: ${FEEDBACK_SERVICE_URL:-http://feedback:8000}
       PGHOST: db
       PGPORT: "5432"
       PGDATABASE: ${SKYNET_DB_NAME:-skynet}
@@ -88,6 +90,21 @@ services:
       EMOTION_TEXT_URL: ${EMOTION_TEXT_URL:-}
       EMOTION_TEXT_MODEL: ${EMOTION_TEXT_MODEL:-}
       EMOTION_TEXT_KEY: ${EMOTION_TEXT_KEY:-}
+
+  feedback:
+    profiles: [feedback]
+    build:
+      context: .
+      target: app
+    command: uvicorn pipelines.feedback_service:app --host 0.0.0.0 --port 8000
+    environment:
+      FEEDBACK_SERVICE_TOKEN: ${FEEDBACK_SERVICE_TOKEN:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_TLS: ${SMTP_TLS:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
 
   redis:
     image: redis:7-alpine

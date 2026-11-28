@@ -1,25 +1,30 @@
 import hashlib
 import hmac
+import logging
 import math
 import os
 import re
 import time
 from functools import lru_cache
 from tempfile import SpooledTemporaryFile
+from typing import Literal
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
 from core.connectors import S3Connector
+from core.review_store import Catalogue, public_review_metadata, read_catalogue
 
 router = APIRouter(prefix="/api/calls", tags=["recordings"])
+logger = logging.getLogger(__name__)
 PREFIX = "skynet-ai-hack/raw/recordings/"
+TRANSCRIPT_PREFIX = "skynet-ai-hack/features/transcripts/public/"
 PUBLIC_RECORDING_IDS = (
     "8204127682709-195f59a7f3c483066f6d370be547c044",
     "8204127691386-adbcdf5c968f259767d176293d3e895f",
@@ -35,6 +40,16 @@ NO_CACHE = {"Cache-Control": "private, no-store"}
 
 class AccessRequest(BaseModel):
     code: str = Field(min_length=1, max_length=512)
+
+
+class PublishedPhrase(BaseModel):
+    at: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(ge=0, allow_inf_nan=False)
+    speaker: Literal["Оператор", "Клиент"]
+    text: str = Field(min_length=1, max_length=3000)
+
+
+published_phrases = TypeAdapter(list[PublishedPhrase])
 
 
 def storage_configured() -> bool:
@@ -109,6 +124,38 @@ def descriptor(recording_id: str, details: dict) -> dict:
     }
 
 
+def published_transcript(backend: S3Connector, recording_id: str, duration: float):
+    if recording_id not in PUBLIC_RECORDING_IDS:
+        return None
+    try:
+        result = backend.client.get_object(Bucket=backend.bucket, Key=f"{TRANSCRIPT_PREFIX}{recording_id}.json")
+        body = result["Body"]
+        try:
+            limit = 128 * 1024
+            if result["ContentLength"] > limit:
+                logger.warning("Published transcript exceeds size limit for %s", recording_id)
+                return None
+            phrases = published_phrases.validate_json(body.read(limit + 1))
+        finally:
+            body.close()
+    except (BotoCoreError, ClientError, ValidationError) as error:
+        if not isinstance(error, ClientError) or s3_error(error).status_code != 404:
+            logger.warning("Published transcript unavailable for %s (%s)", recording_id, type(error).__name__)
+        return None
+    if any(phrase.at > phrase.end or phrase.end > duration for phrase in phrases):
+        logger.warning("Published transcript has invalid timing for %s", recording_id)
+        return None
+    return phrases
+
+
+def manager_catalogue(backend: S3Connector) -> Catalogue:
+    try:
+        return read_catalogue(backend)[0]
+    except (BotoCoreError, ClientError, ValidationError) as error:
+        logger.warning("Manager catalogue unavailable (%s)", type(error).__name__)
+        return Catalogue()
+
+
 @router.get("/access")
 def get_access(request: Request, response: Response):
     response.headers.update(NO_CACHE)
@@ -127,7 +174,7 @@ def open_session(payload: AccessRequest, request: Request, response: Response):
     expires = str(int(time.time()) + SESSION_SECONDS)
     response.set_cookie(COOKIE, f"{expires}.{signature(require_config, expires)}", httponly=True, samesite="strict",
                         secure=os.getenv("APP_ENV") == "production" or request.url.scheme == "https",
-                        path="/api/calls", max_age=SESSION_SECONDS)
+                        path="/api", max_age=SESSION_SECONDS)
     response.headers.update(NO_CACHE)
     return {"configured": True, "unlocked": True, "publicAvailable": public_recordings_available()}
 
@@ -151,19 +198,41 @@ def list_calls(request: Request, response: Response, cursor: str | None = Query(
             records.append(descriptor(recording_id, details))
         return {"records": records, "cursor": None}
     backend = storage()
+    catalogue = manager_catalogue(backend)
+    ranked = sorted((item for item, review in catalogue.reviews.items()
+                     if review.priorityScore is not None and ID_PATTERN.fullmatch(item)),
+                    key=lambda item: (-catalogue.reviews[item].priorityScore, item))
     try:
+        if ranked and (not cursor or cursor.startswith("rank:")):
+            offset = cursor.removeprefix("rank:") if cursor else "0"
+            if not offset.isascii() or not offset.isdecimal() or len(offset) > 8:
+                raise HTTPException(422, "Некорректная страница журнала.", headers=NO_CACHE)
+            start = int(offset)
+            records = []
+            for item in ranked[start:start + 50]:
+                try:
+                    details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(item))
+                except ClientError as error:
+                    if s3_error(error).status_code == 404:
+                        continue
+                    raise
+                records.append({**descriptor(item, details), **public_review_metadata(catalogue, item)})
+            return {"records": records, "cursor": f"rank:{start + 50}" if start + 50 < len(ranked) else "s3:"}
+        token = cursor.removeprefix("s3:") if cursor else None
         page = backend.client.list_objects_v2(Bucket=backend.bucket, Prefix=PREFIX, MaxKeys=50,
-                                             **({"ContinuationToken": cursor} if cursor else {}))
+                                             **({"ContinuationToken": token} if token else {}))
+        ranked_ids = set(ranked)
         records = []
         for entry in page.get("Contents", []):
             key = entry["Key"]
             recording_id = key.removeprefix(PREFIX).removesuffix(".mp3")
-            if key.endswith(".mp3") and ID_PATTERN.fullmatch(recording_id):
+            if key.endswith(".mp3") and ID_PATTERN.fullmatch(recording_id) and recording_id not in ranked_ids:
                 details = backend.client.head_object(Bucket=backend.bucket, Key=key)
-                records.append(descriptor(recording_id, details))
+                records.append({**descriptor(recording_id, details), **public_review_metadata(catalogue, recording_id)})
     except (BotoCoreError, ClientError) as error:
         raise s3_error(error) from error
-    return {"records": records, "cursor": page.get("NextContinuationToken")}
+    next_token = page.get("NextContinuationToken")
+    return {"records": records, "cursor": f"s3:{next_token}" if next_token else None}
 
 
 @router.post("", status_code=201)
@@ -218,7 +287,11 @@ def get_call(recording_id: str, request: Request, response: Response):
     except (BotoCoreError, ClientError) as error:
         raise s3_error(error) from error
     response.headers.update(NO_CACHE)
-    return descriptor(recording_id, details)
+    record = descriptor(recording_id, details)
+    record["transcript"] = published_transcript(backend, recording_id, record["duration"])
+    if unlocked(request, access_secret()):
+        record.update(public_review_metadata(manager_catalogue(backend), recording_id))
+    return record
 
 
 @router.get("/{recording_id}/audio")
