@@ -3,9 +3,10 @@ import json
 import os
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from core.block3 import analyze
 from core.block3.catalogue_lookup import fact
+from core.block3.catalogue_search import ask_with_catalogue
 from core.block3.transport import Config, HTTPAdapters
 from experiments.block2.text import PROMPT, validate_batch
 from experiments.block2.core import text_vote
@@ -23,7 +24,7 @@ async def analyse(call: dict):
     config = dict(os.environ)
     if not config.get("BLOCK3_POLICY_URL"):
         config["BLOCK3_POLICY_URL"] = "http://127.0.0.1:8000/policy"
-    adapters = HTTPAdapters(Config.from_env(config))
+    adapters = HTTPAdapters(Config.from_env(config), catalogue=ask_with_catalogue)
 
     return await analyze(call, ask=adapters.ask, policy=adapters.policy, fact=adapters.fact)
 
@@ -36,7 +37,10 @@ async def policy_lookup(payload: dict):
 
 @app.post("/fact")
 async def fact_lookup(payload: dict):
-    return await fact(payload)
+    try:
+        return await fact(payload)
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(422, "Invalid fact lookup") from exc
 
 
 @app.post("/emotions")

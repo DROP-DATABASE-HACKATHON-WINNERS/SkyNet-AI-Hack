@@ -32,3 +32,5 @@ docker compose exec side_processes python -m core.processes.skynet_data_update -
 db хранит данные, migrate однократно применяет SQL Flyway. side_processes обновляет публичный каталог SkyNet. app обслуживает UI и API, redis хранит очередь, audio_worker занимается распознаванием, analysis обслуживает запросы моделей. Адреса без подтверждённого покрытия отображаются как неизвестные.
 
 [Контракт API](docs/API_CONTRACT.md) · [Архитектура](docs/ARCHITECTURE.md) · [Модель PostgreSQL](api/db/README.md) · [Контракт агентов](BLOCK3_RUN.md)
+
+Модели-фактчекеру доступна функция read_skynet_catalogue. Она читает восемь представлений tariff_tool из снимка звонка: тарифные факты, предложения по регионам, доступность домов, модели и условия получения оборудования, ТВ-пакеты, их привязку к тарифам и состав каналов. Требуется поддержка function calling у провайдера. Пустая выдача означает отсутствие подтверждения.
