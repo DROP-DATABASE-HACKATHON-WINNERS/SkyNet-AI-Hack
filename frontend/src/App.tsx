@@ -14,6 +14,7 @@ import { CallLibrary, initialLibraryView } from './calls/CallLibrary'
 import { getRecording, listRecordings, openRecordingsWorkspace, storeRecording } from './calls/recordings-api'
 import type { RecordingsAccess } from './calls/recordings-api'
 import { ManagerPanel, OperatorImportDialog } from './calls/ManagerPanel'
+import { FeedbackDrawer, feedbackErrors } from './calls/FeedbackDrawer'
 import { editReviewAnnotations, getReview, readMailSettings, rememberMailSettings, reviewChat, saveReview, sendFeedback } from './calls/review-api'
 import type { AnnotationEdit, ChatAction, Draft, Review, ReviewWorkspace } from './calls/review-api'
 import { callPath, navigateTo, readRoute, RouteLink } from './routes'
@@ -73,7 +74,7 @@ export default function App() {
   const [libraryView, setLibraryView] = useState(initialLibraryView)
   const [settings, setSettings] = useState(initialSettings)
   const [mail, setMail] = useState(readMailSettings)
-  const [dialog, setDialog] = useState<'settings' | 'upload' | 'chat' | 'operators' | null>(null)
+  const [dialog, setDialog] = useState<'settings' | 'feedback-settings' | 'feedback' | 'upload' | 'chat' | 'operators' | null>(null)
   const [chats, setChats] = useState<Record<string, ChatMessage[]>>({})
   const [access, setAccess] = useState<RecordingsAccess | null>(null)
   const [storageError, setStorageError] = useState('')
@@ -203,7 +204,14 @@ export default function App() {
     }
   }
 
-  async function updateReview(action: 'save' | 'send' | 'review' | 'summary') {
+  function openFeedback() {
+    setDialog('feedback')
+    if (call && manager && aiConfigured && feedbackErrors(call, manager.workspace.review).some(item => !item.correction)) {
+      void updateReview('corrections')
+    }
+  }
+
+  async function updateReview(action: 'save' | 'send' | 'review' | 'summary' | 'corrections' | 'feedback') {
     if (!manager || reviewBusy) return
     setReviewBusy(true)
     try {
@@ -212,6 +220,10 @@ export default function App() {
       } else if (action === 'summary') {
         await runReviewChat('summary', 'Обнови резюме разговора с учётом сохранённых правок к разметке.', [], true)
         toast.success('Резюме обновлено и сохранено')
+      } else if (action === 'corrections') {
+        await runReviewChat('corrections', 'Предложи исправленную реплику для каждой активной ошибки.', [])
+      } else if (action === 'feedback') {
+        await runReviewChat('feedback', 'Напиши письмо оператору по всем активным ошибкам и упущенным возможностям.', [])
       } else {
         const review = action === 'save' ? await saveReview(manager.id, manager.draft) : await sendFeedback(manager.id, mail)
         applyReview(manager.id, review)
@@ -263,10 +275,9 @@ export default function App() {
           call ? <CallDetail key={call.id} call={call} playback={playback} onChat={() => setDialog('chat')}
             annotations={manager ? { review: manager.workspace.review, busy: reviewBusy, edit: editAnnotations } : undefined}
             managerPanel={manager ? <ManagerPanel workspace={{ ...manager.workspace, aiConfigured }} draft={manager.draft} busy={reviewBusy}
-              demo={call.demo} mail={mail} onMailSettings={() => setDialog('settings')}
               hasTranscript={Boolean(call.transcript?.length || call.demo)} onJump={at => playback.current?.jump(at)}
               onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
-              onSave={() => void updateReview('save')} onSend={() => void updateReview('send')} onReview={() => void updateReview('review')}
+              onSave={() => void updateReview('save')} onReview={() => void updateReview('review')} onWrite={openFeedback}
               onRegenerateSummary={() => void updateReview('summary')} /> : undefined} /> : (
             <div className="space-y-4">
               <EmptyState icon={Headphones} title={route.page === 'call' && !recordError && (!access || canReadRecordings) ? 'Загружаем звонок…' : 'Звонок недоступен'} description={recordError || storageError || undefined} />
@@ -276,14 +287,21 @@ export default function App() {
       </main>
       {dialog === 'upload' && <UploadDialog open onClose={() => setDialog(null)} onAdd={addRecording} />}
       {dialog === 'operators' && <OperatorImportDialog onClose={() => setDialog(null)} onImported={() => { setDialog(null); toast.success('Операторы загружены'); void loadCatalog() }} />}
-      <SettingsDialog open={dialog === 'settings'} settings={settings} mail={mail} onClose={() => setDialog(null)} onSaveMail={next => {
+      {call && manager && dialog === 'feedback' && <FeedbackDrawer key={call.id} call={call}
+        workspace={{ ...manager.workspace, aiConfigured }} draft={manager.draft} mail={mail} busy={reviewBusy}
+        onClose={() => setDialog(null)} onMailSettings={() => setDialog('feedback-settings')}
+        onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
+        onJump={at => playback.current?.jump(at)} onSave={() => void updateReview('save')} onSend={() => void updateReview('send')}
+        onCorrections={() => void updateReview('corrections')} onGenerate={() => void updateReview('feedback')} />}
+      <SettingsDialog open={dialog === 'settings' || dialog === 'feedback-settings'} settings={settings} mail={mail}
+        onClose={() => setDialog(dialog === 'feedback-settings' ? 'feedback' : null)} onSaveMail={next => {
         setMail(next)
         try { rememberMailSettings(next) }
         catch { toast.info('Почта настроена для этой вкладки. Настройки браузера не сохранились.'); return }
         toast.success(next.provider ? 'Настройки почты сохранены' : 'Почтовый ящик отключён')
       }} onSave={(next) => {
         setSettings(next)
-        setDialog(null)
+        setDialog(dialog === 'feedback-settings' ? 'feedback' : null)
         toast.success('Настройки сохранены для этой сессии')
       }} />
       {call && <CallChat key={call.id} open={dialog === 'chat'} call={call} settings={settings} messages={chats[call.id] ?? []}

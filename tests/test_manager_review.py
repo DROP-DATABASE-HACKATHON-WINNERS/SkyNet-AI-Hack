@@ -86,12 +86,14 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
         if url.endswith("/send"):
             sent.append(json)
             return Response(200, json={"status": "sent"})
-        model_inputs.append(loads(json["messages"][-1]["content"]))
+        context = loads(json["messages"][-1]["content"])
+        model_inputs.append(context)
         finding = {"phrase": 0, "kind": "error", "severity": "high", "title": "Цена не уточнена",
                    "detail": "Вопрос остался открытым", "improvement": "Назовите цену после акции"}
         return Response(200, json={"choices": [{"message": {"content": dumps({
             "answer": "Нашёл вопрос в начале разговора", "findings": [finding], "summary": "Новый итог",
             "subject": "Разбор звонка", "body": "00:02 — уточните цену после акции",
+            "corrections": {item["id"]: "Сейчас уточню цену после акции." for item in context["feedbackErrors"]},
         }, ensure_ascii=False)}}]}, request=Request("POST", url))
 
     monkeypatch.setattr(review.httpx, "post", post)
@@ -144,12 +146,19 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     assert not rerun["review"]["findings"]
     assert model_inputs[-1]["markedForReview"][0][0]["text"] == "цена"
     assert model_inputs[-1]["dismissedErrors"][0]["id"] == finding_id
+    mark_id = marked["marks"][0]["id"]
+    suggestions = client.post(path + "/chat", json={"message": "Исправь ошибки", "action": "corrections"})
+    assert suggestions.json()["review"]["corrections"] == {mark_id: "Сейчас уточню цену после акции."}
+    assert model_inputs[-1]["feedbackErrors"] == [
+        {"id": mark_id, "at": 2.0, "original": "цена", "problem": "Ошибка отмечена вручную"},
+    ]
     refreshed = client.post(path + "/chat", json={"message": "Обнови", "action": "summary", "persistSummary": True})
     assert refreshed.json()["review"]["summary"] == "Новый итог"
     saved = proxy.get(path).json()["review"]
     assert saved["summary"] == "Новый итог" and saved["marks"]
     assert client.patch(annotations, json={"action": "restore_finding", "id": finding_id}).json()["priorityScore"] == 25
-    assert client.patch(annotations, json={"action": "remove_mark", "id": marked["marks"][0]["id"]}).json()["marks"] == []
+    removed = client.patch(annotations, json={"action": "remove_mark", "id": mark_id}).json()
+    assert removed["marks"] == [] and removed["corrections"] == {}
     for action, field in [("summary", "summary"), ("feedback", "body"), ("question", "answer")]:
         assert client.post(path + "/chat", json={"message": "Проверь запись", "action": action}).json()[field]
     assert client.put(path, json={"operatorId": operator_id, "subject": "Проверка", "body": "Отредактированный текст"}).is_success

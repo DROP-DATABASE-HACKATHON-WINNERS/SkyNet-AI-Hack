@@ -1,5 +1,5 @@
 export type Operator = { id: string; name: string; email: string }
-export type ReviewFinding = { id: string; phrase: number; kind: 'error' | 'opportunity'; severity: string; at: number; end: number; title: string; detail: string; improvement: string }
+export type ReviewFinding = { id: string; phrase: number; kind: 'error' | 'opportunity'; severity: string; at: number; end: number; title: string; detail: string; improvement: string; suggestedReply?: string }
 export type TranscriptRange = { phrase: number; start: number; end: number; text: string }
 export type TranscriptMark = { id: string; ranges: TranscriptRange[] }
 export type AnnotationEdit = { action: 'add_mark'; ranges: TranscriptRange[] }
@@ -7,7 +7,7 @@ export type AnnotationEdit = { action: 'add_mark'; ranges: TranscriptRange[] }
 export type Draft = { operatorId: string | null; demoRecipient: string | null; summary: string; subject: string; body: string }
 export type Review = Draft & {
   priorityScore: number | null; findings: ReviewFinding[]; dismissedFindings: ReviewFinding[];
-  marks: TranscriptMark[]; delivery: string | null
+  marks: TranscriptMark[]; corrections: Record<string, string>; delivery: string | null
 }
 export type ReviewWorkspace = { review: Review; operators: Operator[]; aiConfigured: boolean; mailConfigured: boolean; requiresMailProfile: boolean }
 export type MailSettings = {
@@ -31,7 +31,7 @@ export function readMailSettings(): MailSettings {
 export function rememberMailSettings({ provider, sender, name, replyTo, signature }: MailSettings) {
   localStorage.setItem(mailSettingsKey, JSON.stringify({ provider, sender, name, replyTo, signature }))
 }
-export type ChatAction = 'question' | 'summary' | 'feedback' | 'review'
+export type ChatAction = 'question' | 'summary' | 'feedback' | 'review' | 'corrections'
 export type RouterCredentials = { model: string; apiKey: string }
 type ChatLine = { role: 'user' | 'assistant'; text: string }
 type ChatResult = { answer: string; summary: string; subject: string; body: string; review?: Review }

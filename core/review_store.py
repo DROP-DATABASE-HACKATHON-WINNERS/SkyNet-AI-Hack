@@ -44,6 +44,7 @@ class Review(BaseModel):
     findings: list[dict] = Field(default_factory=list)
     marks: list[TranscriptMark] = Field(default_factory=list)
     dismissedFindings: list[dict] = Field(default_factory=list)
+    corrections: dict[str, str] = Field(default_factory=dict)
     delivery: str | None = None
     messageId: str | None = None
 

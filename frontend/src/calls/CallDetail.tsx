@@ -97,14 +97,21 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
   const [showEmotions, setShowEmotions] = useState(false)
   const [editing, setEditing] = useState(false)
   const [selected, setSelected] = useState<TranscriptRange[]>([])
+  const [selectionWarning, setSelectionWarning] = useState(false)
   const prose = useRef<HTMLDivElement>(null)
   const transcript = analysis.status === 'ready' ? analysis.result.transcript : published ?? []
   const isEditing = Boolean(annotations && editing)
   const { marks = [], findings = [], dismissedFindings = [] } = annotations?.review ?? {}
   const highlights = marks.flatMap(mark => mark.ranges)
+  const activeErrors = findings.filter(item => item.kind === 'error')
 
   function readSelection() {
-    if (isEditing && prose.current) setSelected(selectionRanges(prose.current))
+    if (!isEditing || !prose.current) return
+    const ranges = selectionRanges(prose.current)
+    const overlaps = ranges.some(range => activeErrors.some(item => item.phrase === range.phrase)
+      || highlights.some(item => item.phrase === range.phrase && item.start < range.end && range.start < item.end))
+    setSelectionWarning(overlaps)
+    setSelected(overlaps ? [] : ranges)
   }
 
   return (
@@ -116,7 +123,7 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
             <label className="emotion-toggle"><input type="checkbox" checked={showEmotions} onChange={(event) => setShowEmotions(event.currentTarget.checked)} /> Эмоции</label>
           )}
           {annotations && transcript.length > 0 && <Button variant="outline" size="sm" aria-pressed={isEditing}
-            onClick={() => { setEditing(!editing); setSelected([]) }}>
+            onClick={() => { setEditing(!editing); setSelected([]); setSelectionWarning(false) }}>
             <Highlighter className="size-4" aria-hidden="true" /> {isEditing ? 'Завершить разметку' : 'Редактировать разметку'}
           </Button>}
         </div>
@@ -124,25 +131,15 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
       {transcript.length > 0 ? (
         <>
           {published?.length ? <p className="text-sm text-muted">Автоматическая расшифровка. Персональные данные в тексте скрыты.</p> : null}
-          <p className="text-sm text-muted">{isEditing
-            ? 'Выделите текст мышью и отметьте фрагмент. Снять ошибку можно рядом с замечанием.'
-            : 'Нажмите на предложение, чтобы прослушать его с начала.'}</p>
-          {isEditing && annotations && <div className="annotation-toolbar">
-            <Button size="sm" disabled={annotations.busy || !selected.length} onPointerDown={event => event.preventDefault()} onClick={async () => {
-              if (await annotations.edit({ action: 'add_mark', ranges: selected })) {
-                setSelected([])
-                window.getSelection()?.removeAllRanges()
-              }
-            }}>Отметить фрагмент</Button>
+          {isEditing ? <div className="annotation-guide text-sm">
+            <p><strong>Добавить ошибку.</strong> Выделите нейтральный текст мышью и нажмите «Отметить как ошибку» под репликой.</p>
+            <p><strong>Убрать красную отметку.</strong> Нажмите «Снять ошибку» рядом с замечанием.</p>
+            {selectionWarning && <p className="text-error" role="status">В выделении уже есть ошибка. Выделите только нейтральный текст.</p>}
             {(marks.length > 0 || dismissedFindings.length > 0) && <Button size="sm" variant="outline" onClick={onChat}>Обсудить разметку</Button>}
-          </div>}
-          {isEditing && annotations && (marks.length > 0 || dismissedFindings.length > 0) && <details className="annotation-saved">
-            <summary>Сохранённые правки ({marks.length + dismissedFindings.length})</summary>
+          </div> : <p className="text-sm text-muted">Нажмите на предложение, чтобы прослушать его с начала.</p>}
+          {isEditing && annotations && dismissedFindings.length > 0 && <details className="annotation-saved">
+            <summary>Снятые ошибки ({dismissedFindings.length})</summary>
             <ul className="grid gap-2 pt-2">
-              {marks.map(mark => <li key={mark.id}>
-                <span>{mark.ranges.map(part => part.text).join(' ')}</span>
-                <Button size="sm" variant="outline" disabled={annotations.busy} onClick={() => void annotations.edit({ action: 'remove_mark', id: mark.id })}>Убрать выделение</Button>
-              </li>)}
               {dismissedFindings.map(item => <li key={item.id}>
                 <span>Снято · {timecode(item.at)} · {item.title}</span>
                 <Button size="sm" variant="outline" disabled={annotations.busy} onClick={() => void annotations.edit({ action: 'restore_finding', id: item.id })}>Вернуть ошибку</Button>
@@ -154,7 +151,10 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
               const { at, speaker } = turn[0]
               const emotions = [...new Set(turn.flatMap(({ emotion }) => emotion ? [emotion] : []))]
               const issues = annotations ? [] : [...new Set(turn.flatMap(({ issue }) => issue ? [issue] : []))]
-              const errors = findings.filter(item => item.kind === 'error' && turn.some(phrase => phrase.index === item.phrase))
+              const errors = activeErrors.filter(item => turn.some(phrase => phrase.index === item.phrase))
+              const manualErrors = isEditing ? marks.filter(mark => mark.ranges.some(part =>
+                turn.some(phrase => phrase.index === part.phrase))) : []
+              const isSelectedTurn = isEditing && turn.some(phrase => phrase.index === selected.at(-1)?.phrase)
               return (
                 <div className="transcript-turn" key={at}>
                   <div className="turn-byline">
@@ -177,12 +177,26 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
                       </span>
                     })}
                   </p>
+                  {isSelectedTurn && annotations && <div className="annotation-selection">
+                    <Button size="sm" disabled={annotations.busy} onPointerDown={event => event.preventDefault()} onClick={async () => {
+                      if (await annotations.edit({ action: 'add_mark', ranges: selected })) {
+                        setSelected([])
+                        window.getSelection()?.removeAllRanges()
+                      }
+                    }}><Highlighter className="size-4" aria-hidden="true" /> Отметить как ошибку</Button>
+                  </div>}
                   {issues.map((issue) => <p key={issue} className="issue-label"><CircleAlert className="size-4 shrink-0" aria-hidden="true" />{issue}</p>)}
                   {errors.map(item => <div className="issue-label items-center" key={item.id}>
                     <CircleAlert className="size-4 shrink-0" aria-hidden="true" />{item.title}
                     {isEditing && annotations && <Button size="sm" variant="outline" disabled={annotations.busy}
                       aria-label={`Снять ошибку: ${item.title}`}
                       onClick={() => void annotations.edit({ action: 'dismiss_finding', id: item.id })}>Снять ошибку</Button>}
+                  </div>)}
+                  {annotations && manualErrors.map(mark => <div className="issue-label items-center" key={mark.id}>
+                    <CircleAlert className="size-4 shrink-0" aria-hidden="true" />Отмечено вручную
+                    <Button size="sm" variant="outline" disabled={annotations.busy} onClick={() => void annotations.edit({ action: 'remove_mark', id: mark.id })}>
+                      Снять ошибку
+                    </Button>
                   </div>)}
                 </div>
               )

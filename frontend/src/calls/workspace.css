@@ -115,9 +115,17 @@
   .finding { flex-wrap: wrap; }
   .finding strong { display: block; }
 }
-.annotation-toolbar { position: sticky; top: .5rem; z-index: 2; display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; padding: .5rem; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: .75rem; }
+.annotation-guide { display: grid; justify-items: start; gap: .45rem; margin-block: .75rem; padding: .75rem; background: var(--color-inset); border-radius: .75rem; }
+.annotation-selection { margin-block: .5rem; }
 .annotation-saved { margin-block: .75rem; font-size: .875rem; }
 .annotation-saved summary { cursor: pointer; font-weight: 600; }
 .annotation-saved li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; overflow-wrap: anywhere; }
 .transcript-editing .transcript-phrase { cursor: text; user-select: text; }
-.phrase-mark { color: inherit; background: #ffedac; border-radius: .2em; }
+.phrase-mark { color: var(--color-error); background: var(--color-error-soft); border-radius: .2em; text-decoration: underline dotted; text-underline-offset: .2em; }
+.feedback-comparison { display: grid; gap: .5rem; }
+.feedback-comparison > div { display: grid; gap: .35rem; justify-items: start; min-width: 0; padding: .65rem; border-radius: .65rem; overflow-wrap: anywhere; }
+.feedback-original { background: var(--color-error-soft); }
+.feedback-replacement { background: var(--color-inset); }
+@media (min-width: 640px) {
+  .feedback-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
