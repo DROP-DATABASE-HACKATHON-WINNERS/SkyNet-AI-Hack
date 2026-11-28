@@ -135,10 +135,11 @@ class HTTPAdapters:
     """Async ask/policy/fact callables; injectable HTTPX transport for offline QA."""
 
     def __init__(
-        self, config: Config, *, transport: httpx.AsyncBaseTransport | None = None
+        self, config: Config, *, transport: httpx.AsyncBaseTransport | None = None, catalogue=None
     ) -> None:
         self.config = config
         self._transport = transport
+        self.catalogue = catalogue
 
     async def _post(
         self,
@@ -181,7 +182,13 @@ class HTTPAdapters:
                 },
             ],
         }
-        response = await self._post("GPT", self.config.gpt_url, body, gpt_auth=True)
+        async def complete(request):
+            return await self._post("GPT", self.config.gpt_url, request, gpt_auth=True)
+
+        if role == "factchecker" and self.catalogue is not None:
+            response = await self.catalogue(body, payload["call"]["snapshot_id"], complete)
+        else:
+            response = await complete(body)
         try:
             content = response["choices"][0]["message"]["content"]
             if not isinstance(content, str):

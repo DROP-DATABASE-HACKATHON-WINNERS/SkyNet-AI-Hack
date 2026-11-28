@@ -65,6 +65,7 @@ def build_fact_payload(call: CallData, item: Item) -> dict[str, Any]:
     if item.category != "factual" or item.claim is None:
         raise ValueError("fact lookup requires a factual candidate claim")
     return {
+        **({"catalogue_query": copy.deepcopy(item.raw["catalogue_query"])} if "catalogue_query" in item.raw else {}),
         "claim": item.claim,
         "quote": quote_for_spans(call, item.spans),
         "spans": _spans_json(item.spans),
