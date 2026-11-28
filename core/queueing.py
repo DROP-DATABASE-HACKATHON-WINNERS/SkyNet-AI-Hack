@@ -49,13 +49,15 @@ def configured_backend(mode: str) -> str | None:
     """Return the ASR backend that can serve the requested mode.
 
     ``BLOCK1_ASR_DIR`` is enough on its own and is the only backend accepted for
-    explicit ``separate`` requests. The legacy mono ``ASR_MODEL`` path is kept
-    only as a mixed-mode baseline and is never used for separate audio.
+    explicit ``separate`` requests. Legacy ``ASR_MODEL`` and RouterAI are
+    optional mixed-mode paths and are never used for separate audio.
     """
     if os.getenv("BLOCK1_ASR_DIR", "").strip():
         return "block1"
     if mode == "mixed" and os.getenv("ASR_MODEL", "").strip():
         return "legacy"
+    if mode == "mixed" and os.getenv("ROUTERAI_API_KEY", "").strip():
+        return "routerai"
     return None
 
 

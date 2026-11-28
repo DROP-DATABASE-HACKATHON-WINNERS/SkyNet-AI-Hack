@@ -68,6 +68,7 @@ db хранит данные, migrate однократно применяет SQ
 | `REDIS_URL` | Redis для очереди `audio`. Если пусто, загрузки сохраняются без фоновой транскрибации. |
 | `BLOCK1_ASR_DIR`, `BLOCK1_DIAR_DIR` | Полные локальные каталоги CTranslate2 large-v3-turbo и pyannote Community-1; диаризация нужна для `mixed`. |
 | `ASR_MODEL` | Только legacy ASR для `mixed`, например `small`; может скачивать веса. Для Блока 1 оставьте пустым. `ASR_DEVICE`, `ASR_COMPUTE_TYPE`, `ASR_LANGUAGE` относятся только к legacy. |
+| `ROUTERAI_API_KEY`, `ROUTERAI_BASE_URL`, `ROUTERAI_ASR_MODEL` | Необязательный внешний ASR для `mixed`, если не настроены Block 1 и `ASR_MODEL`. Аудио отправляется провайдеру; роли и таймкоды приблизительные, эмоции не распознаются. |
 | `LOCAL_AUDIO_DIR` | Локальная папка для записей, по умолчанию `data/audio`. |
 | `BLOCK1_JOB_TIMEOUT_SECONDS` | Таймаут RQ: по умолчанию и минимум 3300 с, максимум 7200 с. |
 | `BLOCK1_PROCESSING_LEASE_SECONDS` | Срок владения задачей: по умолчанию и минимум таймаут RQ + 300 с, максимум 8000 с. |

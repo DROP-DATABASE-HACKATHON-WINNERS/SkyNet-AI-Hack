@@ -49,6 +49,7 @@ def transcribe_call(call_id: str, request_id: str | None = None) -> None:
 
     block1_dir = os.getenv("BLOCK1_ASR_DIR", "").strip()
     asr_model = os.getenv("ASR_MODEL", "").strip()
+    routerai_enabled = bool(os.getenv("ROUTERAI_API_KEY", "").strip())
 
     if mode == "separate" and not block1_dir:
         _mark_unavailable(
@@ -58,7 +59,7 @@ def transcribe_call(call_id: str, request_id: str | None = None) -> None:
             "не используется; добавьте расшифровку вручную или настройте Block 1.",
         )
         return
-    if not block1_dir and not asr_model:
+    if not block1_dir and not asr_model and not routerai_enabled:
         _mark_unavailable(
             call_id,
             token,
@@ -77,7 +78,7 @@ def transcribe_call(call_id: str, request_id: str | None = None) -> None:
             if block1_dir:
                 payload = json_safe_payload(_run_block1(source, mode, left_role))
                 saved = _commit_block1(call_id, token, payload)
-            else:
+            elif asr_model:
                 rows, duration_seconds = _legacy_transcribe(source, asr_model)
                 saved = _commit_legacy(
                     call_id,
@@ -85,6 +86,19 @@ def transcribe_call(call_id: str, request_id: str | None = None) -> None:
                     rows,
                     duration_seconds,
                     "Черновая транскрипция готова. Проверьте роли говорящих и эмоциональные оценки.",
+                )
+            else:
+                from core.routerai_asr import transcribe_with_routerai
+
+                rows, duration_seconds = transcribe_with_routerai(
+                    source.read_bytes(), source.name
+                )
+                saved = _commit_legacy(
+                    call_id,
+                    token,
+                    rows,
+                    duration_seconds,
+                    "Черновая расшифровка готова через RouterAI. Таймкоды и роли ориентировочные; проверьте их по записи. Эмоции не распознавались.",
                 )
         if saved and os.getenv("SKYNET_PRODUCT_DB"):
             _analyze_saved_transcription(call_id, token)
