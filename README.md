@@ -144,3 +144,7 @@ Worker **сам не читает `.env`**; обёртка загружает е
 Результаты и границы измерений — [BLOCK1_EVALUATION.md](docs/ML/BLOCK1_EVALUATION.md). Калибровочный **probe v1.1** (`experiments/block1_probe.py`, [спецификация](docs/ML/BLOCK1_PROTOTYPE_SPEC.md)) — отдельный A/B-эксперимент над парой выровненных mono WAV, не API/RQ worker. Его времена относятся к отрывку; экспериментальный MMS_FA не входит в рабочие зависимости. WER, точность ролей и таймкодов InfoBayAI без ручного эталона не установлены. `/health` проверяет SQL, не GPU/Redis/модели; команды выше — инструкция, не свидетельство выполненного end-to-end запуска.
 
 См. [контракт API](docs/API_CONTRACT.md) и [архитектуру](docs/ARCHITECTURE.md).
+
+**Блок 4:** [политика оценки и интеграция с блоком 3](docs/BLOCK4_INTEGRATION.md).
+
+**Блок 5:** [проверка фактов и снимки источников](docs/BLOCK5.md).
