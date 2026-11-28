@@ -87,3 +87,4 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './c
 
 См. [контракт API](docs/API_CONTRACT.md) и [архитектуру](docs/ARCHITECTURE.md).
 
+**Блок 4:** [как подключить политику к блоку 3 и форме комментария сотрудника](docs/BLOCK4_INTEGRATION.md).
