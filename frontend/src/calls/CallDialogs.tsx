@@ -1,9 +1,11 @@
 import { Bot, Send, Settings2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Badge, Button, Drawer, EmptyState, Input, Select, TabPanel, Tabs, Textarea, useTabIds } from '../components/ui'
+import { Badge, Button, Drawer, EmptyState, Input, Modal, Select, TabPanel, Tabs, Textarea, useTabIds } from '../components/ui'
 import { askAboutCall, initialSettings, providers } from './call-data'
 import type { AiSettings, CallRecord } from './call-data'
+import { unlockRecordings } from './recordings-api'
+import type { RecordingsAccess } from './recordings-api'
 
 const settingsTabs = [
   { value: 'product', label: 'Продуктовые' },
@@ -48,10 +50,39 @@ function SettingsForm({ settings, onSave }: { settings: AiSettings; onSave: (set
   )
 }
 
-export function SettingsDrawer({ open, settings, onClose, onSave }: {
+export function SettingsDialog({ open, settings, onClose, onSave }: {
   open: boolean; settings: AiSettings; onClose: () => void; onSave: (settings: AiSettings) => void
 }) {
-  return <Drawer open={open} onClose={onClose} title="Настройки"><SettingsForm settings={settings} onSave={onSave} /></Drawer>
+  return <Modal open={open} onClose={onClose} title="Настройки"><SettingsForm settings={settings} onSave={onSave} /></Modal>
+}
+
+export function RecordingsAccessDialog({ onClose, onUnlock }: {
+  onClose: () => void; onUnlock: (access: RecordingsAccess) => void
+}) {
+  const [code, setCode] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+
+  return (
+    <Modal open onClose={onClose} title="Доступ к записям">
+      <form className="space-y-4" onSubmit={async (event) => {
+        event.preventDefault()
+        if (!code.trim() || pending) return
+        setPending(true)
+        setError('')
+        try { onUnlock(await unlockRecordings(code.trim())) }
+        catch (problem) { setError(problem instanceof Error ? problem.message : 'Не удалось открыть журнал.') }
+        finally { setPending(false) }
+      }}>
+        <p className="text-sm text-muted">Введите код доступа к общему журналу SkyNet.</p>
+        <label className="grid gap-2 text-sm font-semibold">Код доступа
+          <Input type="password" autoComplete="current-password" value={code} maxLength={512} onChange={(event) => setCode(event.currentTarget.value)} />
+        </label>
+        {error && <p role="alert" className="text-sm text-error">{error}</p>}
+        <Button type="submit" loading={pending} disabled={!code.trim()}>Открыть журнал</Button>
+      </form>
+    </Modal>
+  )
 }
 
 export type ChatMessage = { role: 'user' | 'assistant'; text: string }

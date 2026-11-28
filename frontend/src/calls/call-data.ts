@@ -8,7 +8,6 @@ export type Utterance = {
   text: string
   emotion: Emotion
   issue?: string
-  words?: { text: string; at: number }[]
 }
 
 type Finding = { title: string; detail: string; at: number }
@@ -30,6 +29,7 @@ export type CallRecord = {
   date: string
   fileName: string
   audio: string
+  duration: number
   converted?: boolean
   demo?: boolean
   analysis: AnalysisState
@@ -45,8 +45,8 @@ export type AiSettings = {
 
 export const providers = [
   { id: 'demo', label: 'Демо-режим', endpoint: '' },
-  { id: 'openai', label: 'OpenAI', endpoint: 'https://api.openai.com/v1' },
-  { id: 'anthropic', label: 'Anthropic', endpoint: 'https://api.anthropic.com/v1' },
+  { id: 'routerai', label: 'RouterAI', endpoint: 'https://routerai.ru/api/v1' },
+  { id: 'yandex', label: 'Yandex AI Studio', endpoint: 'https://ai.api.cloud.yandex.net/v1' },
   { id: 'compatible', label: 'Свой OpenAI-совместимый API', endpoint: '' },
 ]
 

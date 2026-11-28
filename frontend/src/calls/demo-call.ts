@@ -12,6 +12,7 @@ export const demoCall: CallRecord = {
   date: '2026-11-28T11:24:00+03:00',
   fileName: 'demo-call.mp3',
   audio: `${import.meta.env.BASE_URL}demo-call.mp3`,
+  duration: 28.74,
   demo: true,
   analysis: {
     status: 'ready',

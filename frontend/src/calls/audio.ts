@@ -1,7 +1,8 @@
 export const MAX_AUDIO_BYTES = 30 * 1024 ** 2
-const sampleRate = 44100
+const encodingRate = 44100
+const previewRate = 8000
 
-function decodeAudio(data: ArrayBuffer) {
+function decodeAudio(data: ArrayBuffer, sampleRate = previewRate) {
   return new OfflineAudioContext(2, 1, sampleRate).decodeAudioData(data)
 }
 
@@ -46,9 +47,9 @@ async function encodeMp3(audio: AudioBuffer): Promise<Blob> {
 
 export async function prepareRecording(file: File) {
   const converted = /\.wav$/i.test(file.name)
-  const decoded = await decodeAudio(await file.arrayBuffer()).catch(() => {
+  const decoded = await decodeAudio(await file.arrayBuffer(), converted ? encodingRate : previewRate).catch(() => {
     throw new Error('Не удалось открыть аудио. Проверьте, что файл содержит запись в формате MP3 или WAV.')
   })
   const blob = converted ? await encodeMp3(decoded) : file
-  return { blob, converted, fileName: file.name.replace(/\.wav$/i, '.mp3') }
+  return { blob, converted, duration: decoded.duration, fileName: file.name.replace(/\.wav$/i, '.mp3') }
 }
