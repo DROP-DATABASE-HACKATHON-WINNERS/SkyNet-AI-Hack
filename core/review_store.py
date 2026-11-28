@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 CATALOGUE_KEY = "skynet-ai-hack/features/review/private/catalogue.json"
 SEVERITY_POINTS = {"critical": 35, "high": 25, "medium": 15, "low": 5}
+DEFAULT_MAIL_NOTE = "Здравствуйте! Разбор звонка во вложении."
 
 
 class Operator(BaseModel):
@@ -41,6 +42,7 @@ class Review(BaseModel):
     summary: str = ""
     subject: str = ""
     body: str = ""
+    mailNote: str = DEFAULT_MAIL_NOTE
     findings: list[dict] = Field(default_factory=list)
     marks: list[TranscriptMark] = Field(default_factory=list)
     dismissedFindings: list[dict] = Field(default_factory=list)

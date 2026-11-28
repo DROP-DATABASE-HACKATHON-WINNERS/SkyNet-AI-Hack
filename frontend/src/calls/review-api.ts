@@ -4,10 +4,13 @@ export type TranscriptRange = { phrase: number; start: number; end: number; text
 export type TranscriptMark = { id: string; ranges: TranscriptRange[] }
 export type AnnotationEdit = { action: 'add_mark'; ranges: TranscriptRange[] }
   | { action: 'remove_mark' | 'dismiss_finding' | 'restore_finding'; id: string }
-export type Draft = { operatorId: string | null; demoRecipient: string | null; summary: string; subject: string; body: string }
+export type Draft = {
+  operatorId: string | null; demoRecipient: string | null; summary: string; subject: string; body: string
+  mailNote: string; corrections: Record<string, string>
+}
 export type Review = Draft & {
   priorityScore: number | null; findings: ReviewFinding[]; dismissedFindings: ReviewFinding[];
-  marks: TranscriptMark[]; corrections: Record<string, string>; delivery: string | null
+  marks: TranscriptMark[]; delivery: string | null
 }
 export type ReviewWorkspace = { review: Review; operators: Operator[]; aiConfigured: boolean; mailConfigured: boolean; requiresMailProfile: boolean }
 export type MailSettings = {
@@ -51,7 +54,10 @@ export const getReview = (id: string) => request<ReviewWorkspace>(`/calls/${enco
 export const saveReview = (id: string, draft: Draft) => request<Review>(`/calls/${encodeURIComponent(id)}`, 'PUT', draft)
 export const editReviewAnnotations = (id: string, edit: AnnotationEdit) =>
   request<Review>(`/calls/${encodeURIComponent(id)}/annotations`, 'PATCH', edit)
-export const sendFeedback = (id: string, mail: MailSettings) => request<Review>(`/calls/${encodeURIComponent(id)}/send`, 'POST',
-  mail.provider && mail.password ? { mail: { ...mail, replyTo: mail.replyTo.trim() || null } } : undefined)
+export const feedbackReportUrl = (id: string) => `/api/review/calls/${encodeURIComponent(id)}/report.pdf`
+export const sendFeedback = (id: string, mail: MailSettings, includeAudio: boolean) => request<Review>(
+  `/calls/${encodeURIComponent(id)}/send`, 'POST',
+  { includeAudio, mail: mail.provider && mail.password ? { ...mail, replyTo: mail.replyTo.trim() || null } : undefined },
+)
 export const reviewChat = (id: string, action: ChatAction, message: string, history: ChatLine[], router?: RouterCredentials, persistSummary = false) =>
   request<ChatResult>(`/calls/${encodeURIComponent(id)}/chat`, 'POST', { action, message, history: history.slice(-12), router, persistSummary })

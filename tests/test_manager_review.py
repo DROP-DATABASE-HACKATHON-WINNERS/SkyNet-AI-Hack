@@ -1,3 +1,4 @@
+from base64 import b64decode
 from datetime import datetime, timezone
 from io import BytesIO
 from json import dumps, loads
@@ -83,7 +84,7 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     model_inputs = []
 
     def post(url, *, json, **kwargs):
-        if url.endswith("/send"):
+        if url.endswith("/send-with-attachments"):
             sent.append(json)
             return Response(200, json={"status": "sent"})
         context = loads(json["messages"][-1]["content"])
@@ -150,7 +151,7 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     suggestions = client.post(path + "/chat", json={"message": "Исправь ошибки", "action": "corrections"})
     assert suggestions.json()["review"]["corrections"] == {mark_id: "Сейчас уточню цену после акции."}
     assert model_inputs[-1]["feedbackErrors"] == [
-        {"id": mark_id, "at": 2.0, "original": "цена", "problem": "Ошибка отмечена вручную"},
+        {"id": mark_id, "at": 2.0, "original": "цена", "problem": "Ошибка отмечена вручную", "replyGroup": "0:1"},
     ]
     refreshed = client.post(path + "/chat", json={"message": "Обнови", "action": "summary", "persistSummary": True})
     assert refreshed.json()["review"]["summary"] == "Новый итог"
@@ -161,10 +162,20 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     assert removed["marks"] == [] and removed["corrections"] == {}
     for action, field in [("summary", "summary"), ("feedback", "body"), ("question", "answer")]:
         assert client.post(path + "/chat", json={"message": "Проверь запись", "action": action}).json()[field]
-    assert client.put(path, json={"operatorId": operator_id, "subject": "Проверка", "body": "Отредактированный текст"}).is_success
+    assert client.put(path, json={"operatorId": operator_id, "subject": "Проверка", "body": "Старый длинный текст",
+                                  "mailNote": "Разбор во вложении."}).is_success
+    assert client.post(path + "/send").status_code == 422
+    assert client.put(path, json={"operatorId": operator_id, "subject": "Проверка", "mailNote": "Разбор во вложении.",
+                                  "corrections": {finding_id: "Сейчас уточню полную стоимость."}}).is_success
+    report = client.get(path + "/report.pdf")
+    assert report.is_success and report.content.startswith(b"%PDF")
     assert client.post(path + "/send").json()["delivery"] == "sent"
     assert client.post(path + "/send").status_code == 409
-    assert len(sent) == 1 and sent[0]["body"] == "Отредактированный текст" and sent[0]["recipient"] == "test@example.com"
+    assert len(sent) == 1 and sent[0]["body"].startswith("Разбор во вложении.\n\n") and sent[0]["recipient"] == "test@example.com"
+    assert "Старый длинный текст" not in sent[0]["body"]
+    assert [item["media_type"] for item in sent[0]["attachments"]] == ["application/pdf", "audio/mpeg"]
+    assert b64decode(sent[0]["attachments"][0]["data"]).startswith(b"%PDF")
+    assert b64decode(sent[0]["attachments"][1]["data"]) == b"ID3\x00"
     outsider = TestClient(app, base_url="https://test")
     assert "test@example.com" not in outsider.get(f"/api/calls/{target}").text
 
@@ -204,7 +215,7 @@ def test_browser_admin_isolated_and_can_send_from_own_mailbox(monkeypatch):
     assert first.post("/api/calls/workspace").is_success
     assert first.cookies[recordings.WORKSPACE_COOKIE].split(".")[0] == workspace_cookie.split(".")[0]
     assert first.get(path).json()["requiresMailProfile"]
-    assert first.put(path, json={"operatorId": operator["id"], "subject": "Обратная связь", "body": "Текст"}).is_success
+    assert first.put(path, json={"operatorId": operator["id"], "subject": "Обратная связь", "mailNote": "Текст"}).is_success
     assert second.get(path).json()["review"]["body"] == ""
     assert first.post(path + "/send").status_code == 422
     captured = []
@@ -226,15 +237,32 @@ def test_browser_admin_isolated_and_can_send_from_own_mailbox(monkeypatch):
             captured.append(message)
 
     monkeypatch.setattr(feedback_service.smtplib, "SMTP_SSL", SMTP)
-    send = first.post(path + "/send", json={"mail": {
+    mail = {
         "provider": "yandex", "sender": "team@yandex.ru", "name": "Начальник",
         "replyTo": "reply@example.com", "signature": "С уважением", "password": "application-password",
-    }})
+    }
+    objects = backend.client.get_object
+
+    def oversize_audio(**kwargs):
+        result = objects(**kwargs)
+        if kwargs["Key"].endswith(".mp3"):
+            result["ContentLength"] = review.MAX_AUDIO_ATTACHMENT + 1
+        return result
+
+    monkeypatch.setattr(backend.client, "get_object", oversize_audio)
+    oversized = first.post(path + "/send", json={"mail": mail})
+    assert oversized.status_code == 413
+    assert first.get(path).json()["review"]["delivery"] is None
+    assert not captured
+    send = first.post(path + "/send", json={"includeAudio": False, "mail": mail})
     assert send.json()["delivery"] == "sent"
     assert captured[0]["To"].addresses[0].addr_spec == "op@example.com"
     assert captured[0]["From"].addresses[0].display_name == "Начальник"
     assert captured[0]["Reply-To"].addresses[0].addr_spec == "reply@example.com"
-    assert captured[0].get_content().strip() == "Текст\n\nС уважением"
+    assert captured[0].get_body(preferencelist=("plain",)).get_content().strip() == "Текст\n\nС уважением"
+    attachments = list(captured[0].iter_attachments())
+    assert [part.get_content_type() for part in attachments] == ["application/pdf"]
+    assert attachments[0].get_payload(decode=True).startswith(b"%PDF")
     assert CATALOGUE_KEY not in backend.client.catalogues
     assert all(b"application-password" not in contents for _, contents in backend.client.catalogues.values())
 
@@ -267,8 +295,13 @@ def test_demo_annotations_and_test_email_are_scoped_to_browser(monkeypatch):
     assert client.post(path + "/send", json=mail).status_code == 422
     draft = {"demoRecipient": "test@example.com", "subject": initial["subject"], "body": initial["body"]}
     assert client.put(path, json=draft).is_success
+    assert client.post(path + "/send", json=mail).status_code == 422
+    mark_id = client.get(path).json()["review"]["marks"][0]["id"]
+    draft["corrections"] = {mark_id: "Здравствуйте! Меня зовут Ирина, чем вам помочь?"}
+    assert client.put(path, json=draft).is_success
     assert client.post(path + "/send", json=mail).json()["delivery"] == "sent"
     assert sent[0].recipient == "test@example.com" and sent[0].subject == initial["subject"]
+    assert [part.media_type for part in sent[0].attachments] == ["application/pdf", "audio/mpeg"]
     assert client.post(path + "/send", json=mail).status_code == 409
     real = f"/api/review/calls/{recordings.PUBLIC_RECORDING_IDS[0]}"
     assert client.put(real, json=draft).status_code == 422

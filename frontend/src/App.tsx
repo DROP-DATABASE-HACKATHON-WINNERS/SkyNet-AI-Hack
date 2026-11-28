@@ -167,7 +167,12 @@ export default function App() {
   }
 
   function applyReview(id: string, review: Review) {
-    setReviewState(current => current?.id === id ? { ...current, workspace: { ...current.workspace, review } } : current)
+    setReviewState(current => current?.id === id ? {
+      ...current,
+      workspace: { ...current.workspace, review },
+      draft: current.draft.corrections === current.workspace.review.corrections
+        ? { ...current.draft, corrections: review.corrections } : current.draft,
+    } : current)
     const operator = manager?.workspace.operators.find(item => item.id === review.operatorId)
     setCalls(current => current.map(item => {
       if (item.id !== id) return item
@@ -181,9 +186,13 @@ export default function App() {
     const id = managedCallId
     const result = await reviewChat(id, action, message, history, routerCredentials, persistSummary)
     if (result.review) applyReview(id, result.review)
+    if (action === 'corrections' && result.review) {
+      const corrections = result.review.corrections
+      setReviewState(current => current?.id === id ? { ...current, draft: { ...current.draft, corrections } } : current)
+    }
     if (action === 'summary' || action === 'feedback') {
       setReviewState(current => current?.id === id ? {
-        ...current, draft: action === 'summary' ? { ...current.draft, summary: result.summary } : { ...current.draft, subject: result.subject, body: result.body },
+        ...current, draft: action === 'summary' ? { ...current.draft, summary: result.summary } : { ...current.draft, subject: result.subject, mailNote: result.body },
       } : current)
     }
     return result.answer
@@ -206,12 +215,14 @@ export default function App() {
 
   function openFeedback() {
     setDialog('feedback')
-    if (call && manager && aiConfigured && feedbackErrors(call, manager.workspace.review).some(item => !item.correction)) {
+    const issues = call && manager
+      ? feedbackErrors(call, { ...manager.workspace.review, corrections: manager.draft.corrections }) : []
+    if (aiConfigured && issues.length > 0 && issues.every(item => !item.correction && !item.example)) {
       void updateReview('corrections')
     }
   }
 
-  async function updateReview(action: 'save' | 'send' | 'review' | 'summary' | 'corrections' | 'feedback') {
+  async function updateReview(action: 'save' | 'send' | 'review' | 'summary' | 'corrections' | 'feedback', includeAudio = true) {
     if (!manager || reviewBusy) return
     setReviewBusy(true)
     try {
@@ -223,11 +234,14 @@ export default function App() {
       } else if (action === 'corrections') {
         await runReviewChat('corrections', 'Предложи исправленную реплику для каждой активной ошибки.', [])
       } else if (action === 'feedback') {
-        await runReviewChat('feedback', 'Напиши письмо оператору по всем активным ошибкам и упущенным возможностям.', [])
+        await runReviewChat('feedback', 'Напиши короткое сопроводительное письмо к PDF с разбором звонка.', [])
       } else {
-        const review = action === 'save' ? await saveReview(manager.id, manager.draft) : await sendFeedback(manager.id, mail)
+        const review = action === 'save' ? await saveReview(manager.id, manager.draft) : await sendFeedback(manager.id, mail, includeAudio)
         applyReview(manager.id, review)
-        if (action === 'save') toast.success('Черновик сохранён')
+        if (action === 'save') {
+          setReviewState(current => current?.id === manager.id ? { ...current, draft: review } : current)
+          toast.success('Черновик сохранён')
+        }
         if (action === 'send' && review.delivery === 'sent') toast.success('Письмо отправлено')
       }
     } catch (problem) {
@@ -287,11 +301,12 @@ export default function App() {
       </main>
       {dialog === 'upload' && <UploadDialog open onClose={() => setDialog(null)} onAdd={addRecording} />}
       {dialog === 'operators' && <OperatorImportDialog onClose={() => setDialog(null)} onImported={() => { setDialog(null); toast.success('Операторы загружены'); void loadCatalog() }} />}
-      {call && manager && dialog === 'feedback' && <FeedbackDrawer key={call.id} call={call}
+      {call && manager && (dialog === 'feedback' || dialog === 'feedback-settings') && <FeedbackDrawer key={`feedback:${call.id}`}
+        open={dialog === 'feedback'} call={call}
         workspace={{ ...manager.workspace, aiConfigured }} draft={manager.draft} mail={mail} busy={reviewBusy}
         onClose={() => setDialog(null)} onMailSettings={() => setDialog('feedback-settings')}
         onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
-        onJump={at => playback.current?.jump(at)} onSave={() => void updateReview('save')} onSend={() => void updateReview('send')}
+        onJump={at => playback.current?.jump(at)} onSave={() => void updateReview('save')} onSend={includeAudio => void updateReview('send', includeAudio)}
         onCorrections={() => void updateReview('corrections')} onGenerate={() => void updateReview('feedback')} />}
       <SettingsDialog open={dialog === 'settings' || dialog === 'feedback-settings'} settings={settings} mail={mail}
         onClose={() => setDialog(dialog === 'feedback-settings' ? 'feedback' : null)} onSaveMail={next => {
@@ -304,7 +319,7 @@ export default function App() {
         setDialog(dialog === 'feedback-settings' ? 'feedback' : null)
         toast.success('Настройки сохранены для этой сессии')
       }} />
-      {call && <CallChat key={call.id} open={dialog === 'chat'} call={call} settings={settings} messages={chats[call.id] ?? []}
+      {call && <CallChat key={`chat:${call.id}`} open={dialog === 'chat'} call={call} settings={settings} messages={chats[call.id] ?? []}
         onAction={manager && (!call.demo || aiConfigured) ? runReviewChat : undefined}
         annotationCount={manager ? manager.workspace.review.marks.length + manager.workspace.review.dismissedFindings.length : 0}
         onClose={() => setDialog(null)} onAppend={(message) => setChats((current) => ({ ...current, [call.id]: [...(current[call.id] ?? []), message] }))}

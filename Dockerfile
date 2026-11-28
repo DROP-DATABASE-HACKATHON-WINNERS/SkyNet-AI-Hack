@@ -21,6 +21,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 RUN mkdir -p /app/data /home/app/.cache && chown -R app:app /app/data /home/app/.cache
 
 FROM runtime AS app
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 COPY --chown=10001:10001 . .
 COPY --from=frontend --chown=10001:10001 /build-output/ /app/
 USER app
