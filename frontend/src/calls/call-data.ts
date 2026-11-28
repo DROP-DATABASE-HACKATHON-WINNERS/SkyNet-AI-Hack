@@ -74,7 +74,7 @@ export async function analyzeCall(_audio: Blob, _settings: AiSettings): Promise<
 
 export async function askAboutCall(call: CallRecord, question: string, _settings: AiSettings) {
   if (call.analysis.status !== 'ready') {
-    if (call.transcript?.length) return 'Войдите в рабочее пространство, чтобы задать вопрос по записи.'
+    if (call.transcript?.length) return 'Подключите LLM в технических настройках, чтобы задать вопрос по записи.'
     return 'Для ответа по этой записи нужна расшифровка. Сейчас можно попробовать чат на демонстрационном звонке.'
   }
 

@@ -1,19 +1,21 @@
-import { Bot, Send, Settings2 } from 'lucide-react'
+import { Bot, Mail, Send, Settings2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Badge, Button, Drawer, EmptyState, Input, Modal, Select, TabPanel, Tabs, Textarea, useTabIds } from '../components/ui'
 import { askAboutCall, initialSettings, providers } from './call-data'
 import type { AiSettings, CallRecord } from './call-data'
-import { unlockRecordings } from './recordings-api'
-import type { RecordingsAccess } from './recordings-api'
-import type { ChatAction } from './review-api'
+import { emptyMailSettings } from './review-api'
+import type { ChatAction, MailSettings } from './review-api'
 
 const settingsTabs = [
   { value: 'product', label: 'Продуктовые' },
   { value: 'technical', label: 'Технические' },
 ] as const
 
-function SettingsForm({ settings, onSave }: { settings: AiSettings; onSave: (settings: AiSettings) => void }) {
+function SettingsForm({ settings, onSave, mail, onSaveMail }: {
+  settings: AiSettings; onSave: (settings: AiSettings) => void
+  mail: MailSettings; onSaveMail: (settings: MailSettings) => void
+}) {
   const [tab, setTab] = useState<'product' | 'technical'>('technical')
   const [draft, setDraft] = useState(settings)
   const ids = useTabIds()
@@ -25,7 +27,9 @@ function SettingsForm({ settings, onSave }: { settings: AiSettings; onSave: (set
         <div className="pt-5"><EmptyState icon={Settings2} title="Продуктовые настройки" description="Настройки разбора звонков появятся после подключения AI-пайплайна." /></div>
       </TabPanel>
       <TabPanel value="technical" active={tab === 'technical'} ids={ids}>
+        <MailSettingsForm settings={mail} onSave={onSaveMail} />
         <form className="settings-form" onSubmit={(event) => { event.preventDefault(); onSave(draft) }}>
+          <h3 className="font-semibold">AI-провайдер</h3>
           <p className="text-sm leading-relaxed text-muted">Настройки действуют до перезагрузки. Руководитель может использовать свой ключ RouterAI. Остальные провайдеры настраиваются на сервере.</p>
           <label>
             Провайдер LLM
@@ -51,49 +55,63 @@ function SettingsForm({ settings, onSave }: { settings: AiSettings; onSave: (set
   )
 }
 
-export function SettingsDialog({ open, settings, onClose, onSave }: {
-  open: boolean; settings: AiSettings; onClose: () => void; onSave: (settings: AiSettings) => void
-}) {
-  return <Modal open={open} onClose={onClose} title="Настройки"><SettingsForm settings={settings} onSave={onSave} /></Modal>
+function MailSettingsForm({ settings, onSave }: { settings: MailSettings; onSave: (settings: MailSettings) => void }) {
+  const [draft, setDraft] = useState(settings)
+  return <form className="settings-form border-b border-line pb-5" onSubmit={event => {
+    event.preventDefault()
+    onSave(draft)
+  }}>
+    <h3 className="flex items-center gap-2 font-semibold"><Mail className="size-4" aria-hidden="true" /> Электронная почта</h3>
+    <label>Почтовый провайдер
+      <Select value={draft.provider} onChange={event => {
+        const provider = event.currentTarget.value as MailSettings['provider']
+        setDraft(provider ? { ...draft, provider, password: '' } : emptyMailSettings)
+      }}>
+        <option value="">Ящик не подключён</option><option value="yandex">Яндекс Почта</option><option value="mailru">Почта Mail</option>
+      </Select>
+    </label>
+    {draft.provider && <>
+      <label>Email отправителя
+        <Input type="email" required maxLength={254} value={draft.sender} onChange={event => setDraft({ ...draft, sender: event.currentTarget.value })} />
+      </label>
+      <label>Пароль приложения
+        <Input type="password" autoComplete="off" required maxLength={512} value={draft.password}
+          onChange={event => setDraft({ ...draft, password: event.currentTarget.value })} />
+      </label>
+      <p className="text-sm text-muted">SkyNet хранит пароль только до перезагрузки страницы.</p>
+      <label>Имя отправителя
+        <Input maxLength={120} value={draft.name} onChange={event => setDraft({ ...draft, name: event.currentTarget.value })} />
+      </label>
+      <label>Адрес для ответов
+        <Input type="email" maxLength={254} placeholder="По умолчанию — email отправителя" value={draft.replyTo}
+          onChange={event => setDraft({ ...draft, replyTo: event.currentTarget.value })} />
+      </label>
+      <label>Подпись письма
+        <Textarea rows={3} maxLength={1500} value={draft.signature} onChange={event => setDraft({ ...draft, signature: event.currentTarget.value })} />
+      </label>
+    </>}
+    <Button type="submit" variant="outline">Сохранить почту</Button>
+  </form>
 }
 
-export function RecordingsAccessDialog({ onClose, onUnlock }: {
-  onClose: () => void; onUnlock: (access: RecordingsAccess) => void
+export function SettingsDialog({ open, settings, onClose, onSave, mail, onSaveMail }: {
+  open: boolean; settings: AiSettings; onClose: () => void; onSave: (settings: AiSettings) => void
+  mail: MailSettings; onSaveMail: (settings: MailSettings) => void
 }) {
-  const [code, setCode] = useState('')
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
-
-  return (
-    <Modal open onClose={onClose} title="Вход в рабочее пространство">
-      <form className="space-y-4" onSubmit={async (event) => {
-        event.preventDefault()
-        if (!code.trim() || pending) return
-        setPending(true)
-        setError('')
-        try { onUnlock(await unlockRecordings(code.trim())) }
-        catch (problem) { setError(problem instanceof Error ? problem.message : 'Не удалось открыть журнал.') }
-        finally { setPending(false) }
-      }}>
-        <p className="text-sm text-muted">Введите код доступа к закрытому журналу и обратной связи SkyNet.</p>
-        <label className="grid gap-2 text-sm font-semibold">Код доступа
-          <Input type="password" autoComplete="current-password" value={code} maxLength={512} onChange={(event) => setCode(event.currentTarget.value)} />
-        </label>
-        {error && <p role="alert" className="text-sm text-error">{error}</p>}
-        <Button type="submit" loading={pending} disabled={!code.trim()}>Войти</Button>
-      </form>
-    </Modal>
-  )
+  return <Modal open={open} onClose={onClose} title="Настройки">
+    <SettingsForm settings={settings} onSave={onSave} mail={mail} onSaveMail={onSaveMail} />
+  </Modal>
 }
 
 export type ChatMessage = { role: 'user' | 'assistant'; text: string }
 const suggestions = ['Кратко перескажи звонок', 'Какие ошибки были?', 'Как оператор мог ответить?']
 
-export function CallChat({ open, call, settings, messages, onClose, onAppend, onAction }: {
+export function CallChat({ open, call, settings, messages, onClose, onAppend, onAction, annotationCount }: {
   open: boolean
   call: CallRecord
   settings: AiSettings
   messages: ChatMessage[]
+  annotationCount: number
   onClose: () => void
   onAppend: (message: ChatMessage) => void
   onAction?: (action: ChatAction, message: string, history: ChatMessage[]) => Promise<string>
@@ -137,6 +155,8 @@ export function CallChat({ open, call, settings, messages, onClose, onAppend, on
         {onAction && <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" disabled={pending} onClick={() => void send(question || 'Перегенерируй резюме по звонку.', 'summary')}>Перегенерировать резюме</Button>
           <Button variant="outline" size="sm" disabled={pending} onClick={() => void send(question || 'Перегенерируй письмо оператору.', 'feedback')}>Перегенерировать письмо</Button>
+          {annotationCount > 0 && <Button variant="outline" size="sm" disabled={pending}
+            onClick={() => void send(question || 'Что можно улучшить в отмеченных мной фрагментах? Учти снятые ошибки.')}>Обсудить разметку ({annotationCount})</Button>}
         </div>}
         {!onAction && messages.length === 0 && (
           <div className="space-y-3">

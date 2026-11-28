@@ -1,4 +1,4 @@
-import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Folder, Headphones, LockKeyhole, Plus, Search, Users } from 'lucide-react'
+import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Folder, Headphones, Plus, Search, Users } from 'lucide-react'
 import { useMemo } from 'react'
 import { Badge, Button, Card, EmptyState, Input, Select } from '../components/ui'
 import { callPath, RouteLink } from '../routes'
@@ -45,9 +45,9 @@ function CallRows({ calls }: { calls: CallRecord[] }) {
   </ul>
 }
 
-export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onImport, onMore, loading, notice }: {
+export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onMore, loading, notice }: {
   calls: CallRecord[]; view: LibraryView; onViewChange: (view: LibraryView) => void
-  onUpload?: () => void; onUnlock?: () => void; onImport?: () => void; onMore?: () => void; loading: boolean; notice?: string
+  onUpload?: () => void; onImport?: () => void; onMore?: () => void; loading: boolean; notice?: string
 }) {
   const { query, status, mode } = view
   const filtered = useMemo(() => {
@@ -79,7 +79,6 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onI
         <div className="flex flex-wrap gap-2">
           {onImport && <Button variant="outline" onClick={onImport} aria-haspopup="dialog"><Users className="size-4" aria-hidden="true" /> Загрузить операторов</Button>}
           {onUpload && <Button onClick={onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>}
-          {onUnlock && <Button variant="outline" onClick={onUnlock} aria-haspopup="dialog"><LockKeyhole className="size-4" aria-hidden="true" /> Войти</Button>}
         </div>
       </header>
       {notice && <p className="text-sm text-muted" role="status">{notice}</p>}

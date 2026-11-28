@@ -115,3 +115,9 @@
   .finding { flex-wrap: wrap; }
   .finding strong { display: block; }
 }
+.annotation-toolbar { position: sticky; top: .5rem; z-index: 2; display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; padding: .5rem; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: .75rem; }
+.annotation-saved { margin-block: .75rem; font-size: .875rem; }
+.annotation-saved summary { cursor: pointer; font-weight: 600; }
+.annotation-saved li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; overflow-wrap: anywhere; }
+.transcript-editing .transcript-phrase { cursor: text; user-select: text; }
+.phrase-mark { color: inherit; background: #ffedac; border-radius: .2em; }

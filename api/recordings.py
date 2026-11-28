@@ -12,7 +12,7 @@ from urllib.parse import quote, unquote
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -34,6 +34,8 @@ PUBLIC_RECORDING_IDS = (
 MAX_BYTES = 30 * 1024**2
 SESSION_SECONDS = 12 * 60 * 60
 COOKIE = "skynet_recordings"
+WORKSPACE_COOKIE = "skynet_workspace"
+WORKSPACE_SECONDS = 30 * 24 * 60 * 60
 ID_PATTERN = re.compile(r"[0-9]{13}-[0-9a-f]{32}")
 RANGE_PATTERN = re.compile(r"bytes=(?:[0-9]+-[0-9]*|-[0-9]+)")
 NO_CACHE = {"Cache-Control": "private, no-store"}
@@ -90,9 +92,37 @@ def require_access(request: Request) -> None:
         raise HTTPException(401, "Войдите в рабочее пространство.", headers=NO_CACHE)
 
 
-def require_read_access(request: Request, recording_id: str) -> None:
-    if recording_id not in PUBLIC_RECORDING_IDS or not public_recordings_available():
+def workspace_signature(secret: str, scope: str) -> str:
+    return hmac.new(secret.encode(), f"skynet-workspace:{scope}".encode(), hashlib.sha256).hexdigest()
+
+
+def browser_workspace(request: Request, secret: str) -> str | None:
+    if not secret:
+        return None
+    scope, _, tag = request.cookies.get(WORKSPACE_COOKIE, "").rpartition(".")
+    if not re.fullmatch(r"[a-f0-9]{32}\.[0-9]{1,12}", scope) or not re.fullmatch(r"[a-f0-9]{64}", tag):
+        return None
+    workspace, expires = scope.split(".")
+    if int(expires) > time.time() and hmac.compare_digest(tag, workspace_signature(secret, scope)):
+        return workspace
+    return None
+
+
+def require_workspace(request: Request) -> str | None:
+    secret = access_secret()
+    if unlocked(request, secret):
+        return None
+    workspace = browser_workspace(request, secret)
+    if not workspace:
         require_access(request)
+    return workspace
+
+
+def recording_workspace(request: Request, recording_id: str) -> str | None:
+    if recording_id in PUBLIC_RECORDING_IDS and public_recordings_available():
+        secret = access_secret()
+        return None if unlocked(request, secret) else browser_workspace(request, secret)
+    return require_workspace(request)
 
 
 @lru_cache(maxsize=1)
@@ -100,10 +130,15 @@ def storage() -> S3Connector:
     return S3Connector()
 
 
-def object_key(recording_id: str) -> str:
+def recordings_prefix(workspace: str | None) -> str:
+    return f"skynet-ai-hack/raw/workspaces/{workspace}/recordings/" if workspace else PREFIX
+
+
+def object_key(recording_id: str, workspace: str | None = None) -> str:
     if not ID_PATTERN.fullmatch(recording_id):
         raise HTTPException(404, "Запись не найдена.", headers=NO_CACHE)
-    return f"{PREFIX}{recording_id}.mp3"
+    prefix = recordings_prefix(None if recording_id in PUBLIC_RECORDING_IDS else workspace)
+    return f"{prefix}{recording_id}.mp3"
 
 
 def s3_error(error: BotoCoreError | ClientError) -> HTTPException:
@@ -131,12 +166,12 @@ def descriptor(recording_id: str, details: dict) -> dict:
 
 
 def recording_transcript(
-    backend: S3Connector, recording_id: str, duration: float, *, manager: bool = False
+    backend: S3Connector, recording_id: str, duration: float, *, manager: bool = False, workspace: str | None = None
 ) -> list[PublishedPhrase] | None:
     if recording_id in PUBLIC_RECORDING_IDS:
         prefix = TRANSCRIPT_PREFIX
     elif manager:
-        prefix = PRIVATE_TRANSCRIPT_PREFIX
+        prefix = f"skynet-ai-hack/features/transcripts/workspaces/{workspace}/" if workspace else PRIVATE_TRANSCRIPT_PREFIX
     else:
         return None
     try:
@@ -160,20 +195,54 @@ def recording_transcript(
     return phrases
 
 
-def manager_catalogue(backend: S3Connector) -> Catalogue:
+def manager_catalogue(backend: S3Connector, workspace: str | None = None) -> Catalogue:
     try:
-        return read_catalogue(backend)[0]
+        return read_catalogue(backend, workspace)[0]
     except (BotoCoreError, ClientError, ValidationError) as error:
         logger.warning("Manager catalogue unavailable (%s)", type(error).__name__)
         return Catalogue()
+
+
+def describe_recordings(
+    backend: S3Connector, ids: list[str], catalogue: Catalogue | None = None, workspace: str | None = None
+) -> list[dict]:
+    records = []
+    for recording_id in ids:
+        try:
+            details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(recording_id, workspace))
+        except (BotoCoreError, ClientError) as error:
+            failure = s3_error(error)
+            if failure.status_code == 404:
+                continue
+            raise failure from error
+        record = descriptor(recording_id, details)
+        if catalogue is not None:
+            record.update(public_review_metadata(catalogue, recording_id))
+        records.append(record)
+    return records
 
 
 @router.get("/access")
 def get_access(request: Request, response: Response):
     response.headers.update(NO_CACHE)
     secret = access_secret()
-    return {"configured": bool(secret), "unlocked": unlocked(request, secret),
+    return {"configured": bool(secret), "unlocked": bool(unlocked(request, secret) or browser_workspace(request, secret)),
+            "shared": unlocked(request, secret),
             "publicAvailable": public_recordings_available()}
+
+
+@router.post("/workspace")
+def open_workspace(request: Request, response: Response):
+    secret = access_secret()
+    if secret and not unlocked(request, secret):
+        workspace = browser_workspace(request, secret) or uuid4().hex
+        scope = f"{workspace}.{int(time.time()) + WORKSPACE_SECONDS}"
+        response.set_cookie(WORKSPACE_COOKIE, f"{scope}.{workspace_signature(secret, scope)}", httponly=True,
+                            samesite="strict", secure=os.getenv("APP_ENV") == "production" or request.url.scheme == "https",
+                            path="/api", max_age=WORKSPACE_SECONDS)
+        response.headers.update(NO_CACHE)
+        return {"configured": True, "unlocked": True, "shared": False, "publicAvailable": public_recordings_available()}
+    return get_access(request, response)
 
 
 @router.post("/session")
@@ -188,59 +257,51 @@ def open_session(payload: AccessRequest, request: Request, response: Response):
                         secure=os.getenv("APP_ENV") == "production" or request.url.scheme == "https",
                         path="/api", max_age=SESSION_SECONDS)
     response.headers.update(NO_CACHE)
-    return {"configured": True, "unlocked": True, "publicAvailable": public_recordings_available()}
+    return {"configured": True, "unlocked": True, "shared": True, "publicAvailable": public_recordings_available()}
 
 
 @router.get("")
 def list_calls(request: Request, response: Response, cursor: str | None = Query(default=None, max_length=2048)):
     response.headers.update(NO_CACHE)
-    if not unlocked(request, access_secret()):
+    secret = access_secret()
+    workspace = browser_workspace(request, secret)
+    shared = unlocked(request, secret)
+    if not shared and not workspace:
         if cursor or not public_recordings_available():
             require_access(request)
-        backend = storage()
-        records = []
-        for recording_id in PUBLIC_RECORDING_IDS:
-            try:
-                details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(recording_id))
-            except (BotoCoreError, ClientError) as error:
-                failure = s3_error(error)
-                if failure.status_code != 404:
-                    raise failure from error
-                continue
-            records.append(descriptor(recording_id, details))
-        return {"records": records, "cursor": None}
+        return {"records": describe_recordings(storage(), list(PUBLIC_RECORDING_IDS)), "cursor": None}
+    if shared:
+        workspace = None
     backend = storage()
-    catalogue = manager_catalogue(backend)
+    catalogue = manager_catalogue(backend, workspace)
+    prefix = recordings_prefix(workspace)
     ranked = sorted((item for item, review in catalogue.reviews.items()
                      if review.priorityScore is not None and ID_PATTERN.fullmatch(item)),
                     key=lambda item: (-catalogue.reviews[item].priorityScore, item))
+    ranked_ids = set(ranked)
+    unranked_public = [item for item in PUBLIC_RECORDING_IDS if item not in ranked_ids] if workspace and public_recordings_available() else []
     try:
         if ranked and (not cursor or cursor.startswith("rank:")):
             offset = cursor.removeprefix("rank:") if cursor else "0"
             if not offset.isascii() or not offset.isdecimal() or len(offset) > 8:
                 raise HTTPException(422, "Некорректная страница журнала.", headers=NO_CACHE)
             start = int(offset)
-            records = []
-            for item in ranked[start:start + 50]:
-                try:
-                    details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(item))
-                except ClientError as error:
-                    if s3_error(error).status_code == 404:
-                        continue
-                    raise
-                records.append({**descriptor(item, details), **public_review_metadata(catalogue, item)})
-            return {"records": records, "cursor": f"rank:{start + 50}" if start + 50 < len(ranked) else "s3:"}
+            end = start + 50
+            ids = ranked[start:end]
+            if end >= len(ranked):
+                ids.extend(unranked_public)
+            return {"records": describe_recordings(backend, ids, catalogue, workspace),
+                    "cursor": f"rank:{end}" if end < len(ranked) else "s3:"}
         token = cursor.removeprefix("s3:") if cursor else None
-        page = backend.client.list_objects_v2(Bucket=backend.bucket, Prefix=PREFIX, MaxKeys=50,
+        page = backend.client.list_objects_v2(Bucket=backend.bucket, Prefix=prefix, MaxKeys=50,
                                              **({"ContinuationToken": token} if token else {}))
-        ranked_ids = set(ranked)
-        records = []
-        for entry in page.get("Contents", []):
-            key = entry["Key"]
-            recording_id = key.removeprefix(PREFIX).removesuffix(".mp3")
-            if key.endswith(".mp3") and ID_PATTERN.fullmatch(recording_id) and recording_id not in ranked_ids:
-                details = backend.client.head_object(Bucket=backend.bucket, Key=key)
-                records.append({**descriptor(recording_id, details), **public_review_metadata(catalogue, recording_id)})
+        ids = [entry["Key"].removeprefix(prefix).removesuffix(".mp3")
+               for entry in page.get("Contents", []) if entry["Key"].endswith(".mp3")]
+        if not ranked and not token:
+            ids.extend(unranked_public)
+        records = describe_recordings(
+            backend, [item for item in ids if ID_PATTERN.fullmatch(item) and item not in ranked_ids], catalogue, workspace
+        )
     except (BotoCoreError, ClientError) as error:
         raise s3_error(error) from error
     next_token = page.get("NextContinuationToken")
@@ -250,8 +311,8 @@ def list_calls(request: Request, response: Response, cursor: str | None = Query(
 @router.post("", status_code=201)
 async def save_call(request: Request, response: Response,
                     x_recording_name: str = Header(max_length=1200), x_recording_duration: float = Header(gt=0),
-                    x_recording_converted: bool = Header(default=False)):
-    require_access(request)
+                    x_recording_converted: bool = Header(default=False),
+                    workspace: str | None = Depends(require_workspace)):
     filename = unquote(x_recording_name).replace("\\", "/").rsplit("/", 1)[-1].strip()
     if not filename.lower().endswith(".mp3") or not math.isfinite(x_recording_duration):
         raise HTTPException(422, "Ожидается аудиозапись MP3.", headers=NO_CACHE)
@@ -260,7 +321,7 @@ async def save_call(request: Request, response: Response,
         raise HTTPException(415, "Ожидается аудиозапись MP3.", headers=NO_CACHE)
     reverse_millis = 9_999_999_999_999 - time.time_ns() // 1_000_000
     recording_id = f"{reverse_millis:013d}-{uuid4().hex}"
-    key = object_key(recording_id)
+    key = object_key(recording_id, workspace)
     metadata = {"name": quote(filename, safe=""), "duration": str(x_recording_duration),
                 "converted": "1" if x_recording_converted else "0"}
     with SpooledTemporaryFile(max_size=1024**2) as audio:
@@ -292,29 +353,29 @@ async def save_call(request: Request, response: Response,
 
 @router.get("/{recording_id}")
 def get_call(recording_id: str, request: Request, response: Response):
-    require_read_access(request, recording_id)
+    workspace = recording_workspace(request, recording_id)
     backend = storage()
     try:
-        details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(recording_id))
+        details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(recording_id, workspace))
     except (BotoCoreError, ClientError) as error:
         raise s3_error(error) from error
     response.headers.update(NO_CACHE)
     record = descriptor(recording_id, details)
-    manager = unlocked(request, access_secret())
-    record["transcript"] = recording_transcript(backend, recording_id, record["duration"], manager=manager)
+    manager = bool(workspace or unlocked(request, access_secret()))
+    record["transcript"] = recording_transcript(backend, recording_id, record["duration"], manager=manager, workspace=workspace)
     if manager:
-        record.update(public_review_metadata(manager_catalogue(backend), recording_id))
+        record.update(public_review_metadata(manager_catalogue(backend, workspace), recording_id))
     return record
 
 
 @router.get("/{recording_id}/audio")
 def get_audio(recording_id: str, request: Request, range_header: str | None = Header(default=None, alias="Range")):
-    require_read_access(request, recording_id)
+    workspace = recording_workspace(request, recording_id)
     if range_header and (len(range_header) > 80 or not RANGE_PATTERN.fullmatch(range_header)):
         raise HTTPException(416, "Допускается один диапазон байтов.", headers=NO_CACHE)
     backend = storage()
     try:
-        result = backend.client.get_object(Bucket=backend.bucket, Key=object_key(recording_id),
+        result = backend.client.get_object(Bucket=backend.bucket, Key=object_key(recording_id, workspace),
                                            **({"Range": range_header} if range_header else {}))
     except (BotoCoreError, ClientError) as error:
         raise s3_error(error) from error

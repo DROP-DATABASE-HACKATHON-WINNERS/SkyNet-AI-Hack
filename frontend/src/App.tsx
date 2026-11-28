@@ -7,15 +7,15 @@ import { analyzeCall, initialSettings } from './calls/call-data'
 import type { CallRecord } from './calls/call-data'
 import { CallDetail } from './calls/CallDetail'
 import type { CallPlayback } from './calls/CallDetail'
-import { CallChat, RecordingsAccessDialog, SettingsDialog } from './calls/CallDialogs'
+import { CallChat, SettingsDialog } from './calls/CallDialogs'
 import type { ChatMessage } from './calls/CallDialogs'
 import { demoCall } from './calls/demo-call'
 import { CallLibrary, initialLibraryView } from './calls/CallLibrary'
-import { getRecording, getRecordingsAccess, listRecordings, storeRecording } from './calls/recordings-api'
+import { getRecording, listRecordings, openRecordingsWorkspace, storeRecording } from './calls/recordings-api'
 import type { RecordingsAccess } from './calls/recordings-api'
 import { ManagerPanel, OperatorImportDialog } from './calls/ManagerPanel'
-import { getReview, reviewChat, saveReview, sendFeedback } from './calls/review-api'
-import type { ChatAction, Draft, Review, ReviewWorkspace } from './calls/review-api'
+import { editReviewAnnotations, getReview, readMailSettings, rememberMailSettings, reviewChat, saveReview, sendFeedback } from './calls/review-api'
+import type { AnnotationEdit, ChatAction, Draft, Review, ReviewWorkspace } from './calls/review-api'
 import { callPath, navigateTo, readRoute, RouteLink } from './routes'
 import './calls/workspace.css'
 
@@ -47,7 +47,7 @@ function UploadDialog({ open, onClose, onAdd }: { open: boolean; onClose: () => 
         catch (problem) { setError(problem instanceof Error ? problem.message : 'Не удалось добавить запись.') }
         finally { setBusy(false) }
       }}>
-        <p className="text-sm leading-relaxed text-muted">Выберите MP3 или WAV. WAV преобразуется в MP3 перед сохранением в закрытом журнале.</p>
+        <p className="text-sm leading-relaxed text-muted">Выберите MP3 или WAV. WAV преобразуется в MP3 перед сохранением в журнале.</p>
         <FileDropzone files={files} onFilesChange={(next) => { setError(''); setFiles(next) }} accept=".mp3,.wav" maxBytes={MAX_AUDIO_BYTES} hint="Один файл до 30 МБ" disabled={busy} />
         {error && <p className="text-sm text-error" role="alert">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
@@ -64,7 +64,8 @@ export default function App() {
   const [route, setRoute] = useState(initialRoute)
   const [libraryView, setLibraryView] = useState(initialLibraryView)
   const [settings, setSettings] = useState(initialSettings)
-  const [dialog, setDialog] = useState<'settings' | 'upload' | 'chat' | 'access' | 'operators' | null>(null)
+  const [mail, setMail] = useState(readMailSettings)
+  const [dialog, setDialog] = useState<'settings' | 'upload' | 'chat' | 'operators' | null>(null)
   const [chats, setChats] = useState<Record<string, ChatMessage[]>>({})
   const [access, setAccess] = useState<RecordingsAccess | null>(null)
   const [storageError, setStorageError] = useState('')
@@ -97,7 +98,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    void getRecordingsAccess().then(setAccess).catch(() => setStorageError('Не удалось проверить доступ к хранилищу.'))
+    void openRecordingsWorkspace().then(setAccess).catch(() => setStorageError('Не удалось открыть рабочее пространство.'))
   }, [])
 
   useEffect(() => {
@@ -159,10 +160,10 @@ export default function App() {
     } : item))
   }
 
-  async function runReviewChat(action: ChatAction, message: string, history: ChatMessage[]) {
-    if (!managedCallId) throw new Error('Войдите в рабочее пространство, чтобы запустить AI-разбор.')
+  async function runReviewChat(action: ChatAction, message: string, history: ChatMessage[], persistSummary = false) {
+    if (!managedCallId) throw new Error('Рабочее пространство пока недоступно.')
     const id = managedCallId
-    const result = await reviewChat(id, action, message, history, routerCredentials)
+    const result = await reviewChat(id, action, message, history, routerCredentials, persistSummary)
     if (result.review) applyReview(id, result.review)
     if (action === 'summary' || action === 'feedback') {
       setReviewState(current => current?.id === id ? {
@@ -172,14 +173,32 @@ export default function App() {
     return result.answer
   }
 
-  async function updateReview(action: 'save' | 'send' | 'review') {
+  async function editAnnotations(edit: AnnotationEdit) {
+    if (!manager || reviewBusy) return false
+    setReviewBusy(true)
+    try {
+      applyReview(manager.id, await editReviewAnnotations(manager.id, edit))
+      toast.success('Разметка сохранена')
+      return true
+    } catch (problem) {
+      toast.error(problem instanceof Error ? problem.message : 'Не удалось сохранить разметку.')
+      return false
+    } finally {
+      setReviewBusy(false)
+    }
+  }
+
+  async function updateReview(action: 'save' | 'send' | 'review' | 'summary') {
     if (!manager || reviewBusy) return
     setReviewBusy(true)
     try {
       if (action === 'review') {
         await runReviewChat('review', 'Найди ошибки и упущенные возможности по записи.', [])
+      } else if (action === 'summary') {
+        await runReviewChat('summary', 'Обнови резюме разговора с учётом сохранённых правок к разметке.', [], true)
+        toast.success('Резюме обновлено и сохранено')
       } else {
-        const review = action === 'save' ? await saveReview(manager.id, manager.draft) : await sendFeedback(manager.id)
+        const review = action === 'save' ? await saveReview(manager.id, manager.draft) : await sendFeedback(manager.id, mail)
         applyReview(manager.id, review)
         if (action === 'save') toast.success('Черновик сохранён')
         if (action === 'send' && review.delivery === 'sent') toast.success('Письмо отправлено')
@@ -223,32 +242,38 @@ export default function App() {
       <main ref={main} className={`call-workspace${route.page === 'library' ? ' workspace-library' : ''}`} tabIndex={-1}>
         {route.page === 'library' ? <CallLibrary calls={calls} view={libraryView} onViewChange={setLibraryView}
           onUpload={access?.unlocked ? () => setDialog('upload') : undefined}
-          onUnlock={access?.configured && !access.unlocked ? () => setDialog('access') : undefined}
           onImport={access?.unlocked ? () => setDialog('operators') : undefined}
           onMore={cursor && access?.unlocked ? () => void loadCatalog(cursor) : undefined}
           loading={loadingCatalog} notice={storageError || (access && !access.configured && !access.publicAvailable ? 'Хранилище записей ещё не настроено. Доступен демонстрационный звонок.' : undefined)} /> :
           call ? <CallDetail key={call.id} call={call} playback={playback} onChat={() => setDialog('chat')}
+            annotations={manager ? { review: manager.workspace.review, busy: reviewBusy, edit: editAnnotations } : undefined}
             managerPanel={manager ? <ManagerPanel workspace={{ ...manager.workspace, aiConfigured: manager.workspace.aiConfigured || Boolean(routerCredentials) }} draft={manager.draft} busy={reviewBusy}
+              mail={mail} onMailSettings={() => setDialog('settings')}
               hasTranscript={Boolean(call.transcript?.length)} onJump={at => playback.current?.jump(at)}
               onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
-              onSave={() => void updateReview('save')} onSend={() => void updateReview('send')} onReview={() => void updateReview('review')} /> : undefined} /> : (
+              onSave={() => void updateReview('save')} onSend={() => void updateReview('send')} onReview={() => void updateReview('review')}
+              onRegenerateSummary={() => void updateReview('summary')} /> : undefined} /> : (
             <div className="space-y-4">
-              <EmptyState icon={Headphones} title={route.page === 'call' && !recordError && canReadRecordings ? 'Загружаем звонок…' : 'Звонок недоступен'} description={recordError || (access?.configured && !access.unlocked && !canReadRecordings ? 'Откройте закрытый журнал по коду доступа.' : undefined)} />
-              {route.page === 'call' && access?.configured && !access.unlocked && <Button onClick={() => setDialog('access')}>Открыть журнал</Button>}
+              <EmptyState icon={Headphones} title={route.page === 'call' && !recordError && (!access || canReadRecordings) ? 'Загружаем звонок…' : 'Звонок недоступен'} description={recordError || storageError || undefined} />
               <RouteLink href="/calls" className="call-breadcrumb">Вернуться в журнал</RouteLink>
             </div>
           )}
       </main>
       {dialog === 'upload' && <UploadDialog open onClose={() => setDialog(null)} onAdd={addRecording} />}
       {dialog === 'operators' && <OperatorImportDialog onClose={() => setDialog(null)} onImported={() => { setDialog(null); toast.success('Операторы загружены'); void loadCatalog() }} />}
-      {dialog === 'access' && <RecordingsAccessDialog onClose={() => setDialog(null)} onUnlock={(next) => { setAccess(next); setDialog(null) }} />}
-      <SettingsDialog open={dialog === 'settings'} settings={settings} onClose={() => setDialog(null)} onSave={(next) => {
+      <SettingsDialog open={dialog === 'settings'} settings={settings} mail={mail} onClose={() => setDialog(null)} onSaveMail={next => {
+        setMail(next)
+        try { rememberMailSettings(next) }
+        catch { toast.info('Почта настроена для этой вкладки. Настройки браузера не сохранились.'); return }
+        toast.success(next.provider ? 'Настройки почты сохранены' : 'Почтовый ящик отключён')
+      }} onSave={(next) => {
         setSettings(next)
         setDialog(null)
         toast.success('Настройки сохранены для этой сессии')
       }} />
       {call && <CallChat key={call.id} open={dialog === 'chat'} call={call} settings={settings} messages={chats[call.id] ?? []}
         onAction={manager ? runReviewChat : undefined}
+        annotationCount={manager ? manager.workspace.review.marks.length + manager.workspace.review.dismissedFindings.length : 0}
         onClose={() => setDialog(null)} onAppend={(message) => setChats((current) => ({ ...current, [call.id]: [...(current[call.id] ?? []), message] }))}
       />}
       <Toaster position="bottom-right" richColors closeButton containerAriaLabel="Уведомления SkyNet" toastOptions={{ closeButtonAriaLabel: 'Закрыть уведомление' }} />

@@ -1,59 +1,92 @@
 from datetime import datetime, timezone
 from io import BytesIO
-from json import dumps
+from json import dumps, loads
 from types import SimpleNamespace
 
 from botocore.exceptions import ClientError
+from botocore.response import StreamingBody
 from fastapi.testclient import TestClient
 from httpx import Request, Response
 
 from api import recordings, review
 from api.main import create_app
 from core.review_store import CATALOGUE_KEY
+from pipelines import feedback_service
+
+PRIVATE_TARGET = "1234567890123-" + "a" * 32
+SECRET = "test-only-recording-access-12345"
 
 
 class Store:
     def __init__(self):
-        self.version = 0
-        self.content = None
+        self.catalogues = {}
+        self.recordings = {recordings.object_key(item) for item in (*recordings.PUBLIC_RECORDING_IDS, PRIVATE_TARGET)}
 
-    def get_object(self, *, Bucket, Key):
-        if Key == CATALOGUE_KEY:
-            if self.content is None:
+    def get_object(self, *, Bucket, Key, Range=None):
+        if Key.endswith("/catalogue.json"):
+            if Key not in self.catalogues:
                 raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
-            return {"Body": BytesIO(self.content), "ETag": f'"{self.version}"'}
+            version, content = self.catalogues[Key]
+            return {"Body": BytesIO(content), "ETag": f'"{version}"'}
+        if Key.endswith(".mp3"):
+            self.head_object(Key=Key)
+            audio = b"ID3\x00"
+            if Range:
+                begin, end = Range.removeprefix("bytes=").split("-")
+                length = len(audio)
+                start = int(begin)
+                stop = int(end) if end else length - 1
+                audio = audio[start:stop + 1]
+                return {"Body": StreamingBody(BytesIO(audio), len(audio)), "ContentLength": len(audio),
+                        "ContentRange": f"bytes {start}-{stop}/{length}"}
+            return {"Body": StreamingBody(BytesIO(audio), len(audio)), "ContentLength": len(audio)}
         payload = dumps([{"at": 2, "end": 4, "text": "Есть ли цена после акции?", "speaker": "Клиент"}], ensure_ascii=False).encode()
         return {"Body": BytesIO(payload), "ContentLength": len(payload)}
 
-    def head_object(self, **kwargs):
+    def head_object(self, *, Key, **kwargs):
+        if Key not in self.recordings:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "HeadObject")
         return {"Metadata": {"duration": "30", "name": "Test.mp3"}, "LastModified": datetime.now(timezone.utc)}
 
-    def put_object(self, *, Body, **kwargs):
-        condition = {"IfMatch": f'"{self.version}"'} if self.version else {"IfNoneMatch": "*"}
+    def list_objects_v2(self, *, Prefix, **kwargs):
+        return {"Contents": [{"Key": key} for key in self.recordings if key.startswith(Prefix)]}
+
+    def put_object(self, *, Key, Body, **kwargs):
+        if Key.endswith(".mp3"):
+            self.recordings.add(Key)
+            return
+        version = self.catalogues.get(Key, (0, None))[0]
+        condition = {"IfMatch": f'"{version}"'} if version else {"IfNoneMatch": "*"}
         assert all(kwargs.get(key) == value for key, value in condition.items())
-        self.version += 1
-        self.content = Body
+        self.catalogues[Key] = version + 1, Body
 
 
-def test_manager_import_review_and_send_without_exposing_operator_email(monkeypatch):
-    secret = "test-only-recording-access-12345"
+def configure_backend(monkeypatch):
     for name in ("S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY", "RECORDINGS_ACCESS_TOKEN"):
-        monkeypatch.setenv(name, secret)
+        monkeypatch.setenv(name, SECRET)
     monkeypatch.setenv("S3_BUCKET", "team-datasets")
-    monkeypatch.setenv("REVIEW_LLM_API_KEY", secret)
-    monkeypatch.setenv("REVIEW_LLM_MODEL", "test-model")
-    monkeypatch.setenv("FEEDBACK_SERVICE_URL", "http://feedback")
-    monkeypatch.setenv("FEEDBACK_SERVICE_TOKEN", secret)
     monkeypatch.delenv("SKYNET_WORKSPACE_ENABLED", raising=False)
     backend = SimpleNamespace(client=Store(), bucket="team-datasets")
     monkeypatch.setattr(recordings, "storage", lambda: backend)
     monkeypatch.setattr(review, "storage", lambda: backend)
+    return backend
+
+
+def test_manager_import_review_and_send_without_exposing_operator_email(monkeypatch):
+    configure_backend(monkeypatch)
+    secret = SECRET
+    monkeypatch.setenv("REVIEW_LLM_API_KEY", SECRET)
+    monkeypatch.setenv("REVIEW_LLM_MODEL", "test-model")
+    monkeypatch.setenv("FEEDBACK_SERVICE_URL", "http://feedback")
+    monkeypatch.setenv("FEEDBACK_SERVICE_TOKEN", secret)
     sent = []
+    model_inputs = []
 
     def post(url, *, json, **kwargs):
         if url.endswith("/send"):
             sent.append(json)
             return Response(200, json={"status": "sent"})
+        model_inputs.append(loads(json["messages"][-1]["content"]))
         finding = {"phrase": 0, "kind": "error", "severity": "high", "title": "Цена не уточнена",
                    "detail": "Вопрос остался открытым", "improvement": "Назовите цену после акции"}
         return Response(200, json={"choices": [{"message": {"content": dumps({
@@ -63,7 +96,7 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
 
     monkeypatch.setattr(review.httpx, "post", post)
     target = recordings.PUBLIC_RECORDING_IDS[0]
-    private_target = "1234567890123-" + "a" * 32
+    private_target = PRIVATE_TARGET
     app = create_app()
     client = TestClient(app, base_url="https://test")
     path = f"/api/review/calls/{target}"
@@ -93,6 +126,30 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     assert [item["id"] for item in ranked["records"]] == [private_target, target, recordings.PUBLIC_RECORDING_IDS[1]]
     assert [item["priorityScore"] for item in ranked["records"]] == [76, 25, 0]
     assert ranked["cursor"] == "s3:"
+
+    annotations = path + "/annotations"
+    finding_id = proxy.get(path).json()["review"]["findings"][0]["id"]
+    marked = client.patch(annotations, json={"action": "add_mark", "ranges": [
+        {"phrase": 0, "start": 8, "end": 12, "text": "цена"},
+    ]}).json()
+    assert marked["marks"][0]["ranges"][0]["text"] == "цена"
+    assert client.patch(annotations, json={"action": "add_mark", "ranges": [
+        {"phrase": 0, "start": 8, "end": 12, "text": "дата"},
+    ]}).status_code == 409
+    dismissed = client.patch(annotations, json={"action": "dismiss_finding", "id": finding_id}).json()
+    assert dismissed["priorityScore"] == 0 and dismissed["findings"] == []
+    assert dismissed["dismissedFindings"][0]["id"] == finding_id
+    rerun = client.post(path + "/chat", json={"message": "Повтори разбор", "action": "review"}).json()
+    assert rerun["review"]["priorityScore"] == 0
+    assert not rerun["review"]["findings"]
+    assert model_inputs[-1]["markedForReview"][0][0]["text"] == "цена"
+    assert model_inputs[-1]["dismissedErrors"][0]["id"] == finding_id
+    refreshed = client.post(path + "/chat", json={"message": "Обнови", "action": "summary", "persistSummary": True})
+    assert refreshed.json()["review"]["summary"] == "Новый итог"
+    saved = proxy.get(path).json()["review"]
+    assert saved["summary"] == "Новый итог" and saved["marks"]
+    assert client.patch(annotations, json={"action": "restore_finding", "id": finding_id}).json()["priorityScore"] == 25
+    assert client.patch(annotations, json={"action": "remove_mark", "id": marked["marks"][0]["id"]}).json()["marks"] == []
     for action, field in [("summary", "summary"), ("feedback", "body"), ("question", "answer")]:
         assert client.post(path + "/chat", json={"message": "Проверь запись", "action": action}).json()[field]
     assert client.put(path, json={"operatorId": operator_id, "subject": "Проверка", "body": "Отредактированный текст"}).is_success
@@ -101,3 +158,73 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     assert len(sent) == 1 and sent[0]["body"] == "Отредактированный текст" and sent[0]["recipient"] == "test@example.com"
     outsider = TestClient(app, base_url="https://test")
     assert "test@example.com" not in outsider.get(f"/api/calls/{target}").text
+
+
+def test_browser_admin_isolated_and_can_send_from_own_mailbox(monkeypatch):
+    backend = configure_backend(monkeypatch)
+    monkeypatch.delenv("FEEDBACK_SERVICE_URL", raising=False)
+    monkeypatch.delenv("FEEDBACK_SERVICE_TOKEN", raising=False)
+    app = create_app()
+    first = TestClient(app, base_url="https://test")
+    second = TestClient(app, base_url="https://test")
+    for browser in (first, second):
+        access = browser.post("/api/calls/workspace").json()
+        assert access["unlocked"] and not access["shared"]
+        assert len(browser.get("/api/calls").json()["records"]) == len(recordings.PUBLIC_RECORDING_IDS)
+        assert browser.get(f"/api/calls/{PRIVATE_TARGET}").status_code == 404
+
+    upload = first.post("/api/calls", content=b"ID3\x00", headers={
+        "Content-Type": "audio/mpeg", "X-Recording-Name": "Sample.mp3", "X-Recording-Duration": "30",
+    }).json()
+    assert first.get(upload["audio"]).status_code == 200
+    assert first.get(upload["audio"], headers={"Range": "bytes=0-1"}).content == b"ID"
+    assert second.get(upload["audio"]).status_code == 404
+    assert second.get(f"/api/review/calls/{upload['id']}").status_code == 404
+
+    operator = first.post("/api/review/operators/import", json={"csv": "Имя;Email\nОператор;op@example.com"}).json()[0]
+    assert second.get("/api/review/operators").json() == []
+    path = f"/api/review/calls/{recordings.PUBLIC_RECORDING_IDS[0]}"
+    workspace_cookie = first.cookies[recordings.WORKSPACE_COOKIE]
+    workspace_id = workspace_cookie.split(".")[0]
+    target = recordings.PUBLIC_RECORDING_IDS[0]
+    review.persist(lambda state: state.reviews.update({target: review.Review(priorityScore=50)}), workspace_id)
+    ranked = first.get("/api/calls").json()["records"]
+    assert ranked[0]["id"] == target and ranked[0]["priorityScore"] == 50
+    assert {item["id"] for item in ranked} == set(recordings.PUBLIC_RECORDING_IDS)
+    assert all(item.get("priorityScore") is None for item in second.get("/api/calls").json()["records"])
+    assert first.post("/api/calls/workspace").is_success
+    assert first.cookies[recordings.WORKSPACE_COOKIE].split(".")[0] == workspace_cookie.split(".")[0]
+    assert first.get(path).json()["requiresMailProfile"]
+    assert first.put(path, json={"operatorId": operator["id"], "subject": "Обратная связь", "body": "Текст"}).is_success
+    assert second.get(path).json()["review"]["body"] == ""
+    assert first.post(path + "/send").status_code == 422
+    captured = []
+
+    class SMTP:
+        def __init__(self, host, port, **kwargs):
+            assert (host, port) == ("smtp.yandex.ru", 465)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def login(self, user, password):
+            assert (user, password) == ("team@yandex.ru", "application-password")
+
+        def send_message(self, message):
+            captured.append(message)
+
+    monkeypatch.setattr(feedback_service.smtplib, "SMTP_SSL", SMTP)
+    send = first.post(path + "/send", json={"mail": {
+        "provider": "yandex", "sender": "team@yandex.ru", "name": "Начальник",
+        "replyTo": "reply@example.com", "signature": "С уважением", "password": "application-password",
+    }})
+    assert send.json()["delivery"] == "sent"
+    assert captured[0]["To"].addresses[0].addr_spec == "op@example.com"
+    assert captured[0]["From"].addresses[0].display_name == "Начальник"
+    assert captured[0]["Reply-To"].addresses[0].addr_spec == "reply@example.com"
+    assert captured[0].get_content().strip() == "Текст\n\nС уважением"
+    assert CATALOGUE_KEY not in backend.client.catalogues
+    assert all(b"application-password" not in contents for _, contents in backend.client.catalogues.values())

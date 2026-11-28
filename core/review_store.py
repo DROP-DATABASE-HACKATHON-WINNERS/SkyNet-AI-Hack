@@ -1,8 +1,9 @@
 from collections.abc import Callable
+from hashlib import sha256
 from uuid import NAMESPACE_URL, uuid5
 
 from botocore.exceptions import ClientError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 CATALOGUE_KEY = "skynet-ai-hack/features/review/private/catalogue.json"
 SEVERITY_POINTS = {"critical": 35, "high": 25, "medium": 15, "low": 5}
@@ -14,6 +15,25 @@ class Operator(BaseModel):
     email: str
 
 
+class TranscriptRange(BaseModel):
+    phrase: int = Field(ge=0)
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    text: str = Field(min_length=1, max_length=3000)
+
+
+class TranscriptMark(BaseModel):
+    id: str
+    ranges: list[TranscriptRange] = Field(min_length=1, max_length=20)
+
+
+def identify_finding(finding: dict) -> dict:
+    if finding.get("id"):
+        return finding
+    identity = repr((finding["phrase"], finding["kind"], finding["title"]))
+    return {**finding, "id": sha256(identity.encode()).hexdigest()}
+
+
 class Review(BaseModel):
     operatorId: str | None = None
     priorityScore: int | None = None
@@ -21,8 +41,15 @@ class Review(BaseModel):
     subject: str = ""
     body: str = ""
     findings: list[dict] = Field(default_factory=list)
+    marks: list[TranscriptMark] = Field(default_factory=list)
+    dismissedFindings: list[dict] = Field(default_factory=list)
     delivery: str | None = None
     messageId: str | None = None
+
+    @field_validator("findings", "dismissedFindings")
+    @classmethod
+    def identify_findings(cls, findings: list[dict]) -> list[dict]:
+        return [identify_finding(finding) for finding in findings]
 
 
 class Catalogue(BaseModel):
@@ -38,9 +65,9 @@ def review_priority(severities) -> int:
     return min(100, sum(SEVERITY_POINTS.get(item, 10) for item in severities))
 
 
-def read_catalogue(backend) -> tuple[Catalogue, str | None]:
+def read_catalogue(backend, workspace: str | None = None) -> tuple[Catalogue, str | None]:
     try:
-        result = backend.client.get_object(Bucket=backend.bucket, Key=CATALOGUE_KEY)
+        result = backend.client.get_object(Bucket=backend.bucket, Key=catalogue_key(workspace))
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") not in {"NoSuchKey", "404", "NotFound"}:
             raise
@@ -52,13 +79,17 @@ def read_catalogue(backend) -> tuple[Catalogue, str | None]:
         body.close()
 
 
-def update_catalogue(backend, mutate: Callable[[Catalogue], None]) -> Catalogue:
+def catalogue_key(workspace: str | None) -> str:
+    return f"skynet-ai-hack/features/review/workspaces/{workspace}/catalogue.json" if workspace else CATALOGUE_KEY
+
+
+def update_catalogue(backend, mutate: Callable[[Catalogue], None], workspace: str | None = None) -> Catalogue:
     for attempt in range(4):
-        data, version = read_catalogue(backend)
+        data, version = read_catalogue(backend, workspace)
         mutate(data)
         try:
             backend.client.put_object(
-                Bucket=backend.bucket, Key=CATALOGUE_KEY, ContentType="application/json",
+                Bucket=backend.bucket, Key=catalogue_key(workspace), ContentType="application/json",
                 Body=data.model_dump_json().encode(),
                 **({"IfMatch": version} if version else {"IfNoneMatch": "*"}),
             )
