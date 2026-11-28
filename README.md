@@ -39,7 +39,7 @@ docker compose logs --tail=50 side_processes
 docker compose exec side_processes python -m core.processes.skynet_data_update --once
 ```
 
-Подробный состав фактов и границы проверки описаны в [контракте каталога](api/db/README.md#автоматическое-обновление-каталога-skynet).
+Подробный состав фактов и границы проверки описаны в [контракте каталога](api/db/README.md#дополнительный-каталог-skynet-v008).
 
 ### Физическая модель БД
 

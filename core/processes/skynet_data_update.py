@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import logging
 import os
 import re
@@ -149,67 +147,150 @@ def fetch_page(client: httpx.Client, url: str) -> str:
     return response.text
 
 
-def scrape(client: httpx.Client) -> list[Fact]:
-    urls = discover_tariffs(fetch_page(client, CATALOG_URL))
-    facts = []
-    for url in urls:
+# Column order also defines the insert order of parent and child relations.
+COLUMNS = {
+    "tariff_fact": "tariff_code region fact_key value unit valid_from valid_until",
+    "catalog_offer": "region tariff_code",
+    "equipment": "equipment_code model_name",
+    "tv_package": "package_code package_name",
+    "address_availability": "region tariff_code house_key display_address available",
+    "equipment_offer": "region tariff_code equipment_code acquisition price_rub",
+    "tariff_tv_package": "region tariff_code package_code monthly_price_rub",
+    "tv_package_channel": "package_code channel_code channel_name",
+}
+EQUIPMENT_PATH = "/internet/oborudovanie/"
+PACKAGE_PATH = "/tv/pakety/"
+
+
+def read_detail(html, url, rows, packages):
+    facts = parse_tariff(html, url)
+    offers = {f.tariff_code for f in facts}
+    for f in facts:
+        rows["tariff_fact"].add((f.tariff_code, f.region, f.fact_key, f.value, f.unit,
+                                f.valid_from, f.valid_until, url))
+    for code in offers:
+        rows["catalog_offer"].add((REGION, code, url))
+
+    soup = BeautifulSoup(html, "html.parser")
+    current = []
+    for article in soup.select("article.sk-block"):
+        section = article.find("section", recursive=False)
+        if section:
+            names = re.findall(r"Тариф\s*«([^»]+)»", text(section))
+            if names:
+                current = [f.tariff_code for f in facts if f.fact_key == "name" and f.value in names]
+        if not text(article).startswith("Цифровое ТВ"):
+            continue
+        channels = [text(el) for el in article.select("div.text-xs.font-rubik.tracking-normal")]
+        if not channels or not current:
+            raise ValueError(f"Incomplete TV channel list on {url}")
+        for code in current:
+            package = f"internet-{code}"
+            rows["tv_package"].add((package, "Цифровое ТВ", url))
+            rows["tariff_tv_package"].add((REGION, code, package, None, url))
+            for name in channels:
+                rows["tv_package_channel"].add((package, name.casefold(), name, url))
+
+    for card in soup.select("li.carousel__slide div.sk-block"):
+        link = next((a for a in card.select("a[href]") if text(a) and text(a) != "подробнее"), None)
+        if not link:
+            continue
+        path = link["href"]
+        if not path.startswith((EQUIPMENT_PATH, PACKAGE_PATH)):
+            continue
+        target = urljoin(CATALOG_URL, path)
+        slug = path.strip("/").split("/")[-1]
+        heading = text(link.parent.parent)
+        if path.startswith(PACKAGE_PATH):
+            price = PRICE.search(heading)
+            if not price:
+                raise ValueError(f"Missing package price on {url}: {slug}")
+            packages[target] = slug
+            for code in offers:
+                rows["tariff_tv_package"].add((REGION, code, slug, amount(price[1]), url))
+        else:
+            if slug == "old-router":  # Link to an archive rather than a model.
+                continue
+            rows["equipment"].add((slug, text(link), target))
+            price = re.fullmatch(rf"({NUMBER})\s*руб(?:\s*(мес))?", heading.removeprefix(text(link)).strip())
+            if price:
+                mode = "monthly_rental" if price[2] else "purchase"
+                for code in offers:
+                    rows["equipment_offer"].add((REGION, code, slug, mode, amount(price[1]), url))
+
+
+def scrape(client):
+    rows = {table: set() for table in COLUMNS}
+    packages = {}
+    for url in discover_tariffs(fetch_page(client, CATALOG_URL)):
         if STOP.is_set():
-            raise InterruptedError("Scrape interrupted before publication")
-        facts.extend(parse_tariff(fetch_page(client, url), url))
-    LOGGER.info("Fetched %d detail pages, extracted %d facts", len(urls), len(facts))
-    return facts
+            raise InterruptedError("Scrape interrupted")
+        read_detail(fetch_page(client, url), url, rows, packages)
+    for url, slug in packages.items():
+        soup = BeautifulSoup(fetch_page(client, url), "html.parser")
+        title = soup.select_one("h1")
+        article = title.find_parent("article") if title else None
+        channels = article.select("span.inline-block.rounded-md") if article else []
+        if not channels and (article is None or not re.search(r"\b0 каналов\b", text(article))):
+            raise ValueError(f"Missing TV package channels on {url}")
+        rows["tv_package"].add((slug, text(title), url))
+        for channel in channels:
+            name = text(channel)
+            rows["tv_package_channel"].add((slug, name.casefold(), name, url))
+    return rows
 
 
-def fingerprint(rows: list[tuple]) -> str:
-    serialized = sorted(json.dumps(row, ensure_ascii=False, default=str) for row in rows)
-    return hashlib.sha256("\n".join(serialized).encode()).hexdigest()
+def owns(table, row):
+    url = row[-2]
+    if table == "equipment":
+        return url.startswith(urljoin(CATALOG_URL, EQUIPMENT_PATH))
+    if table in ("tv_package", "tv_package_channel"):
+        return url.startswith(SOURCE_PREFIX) or url.startswith(urljoin(CATALOG_URL, PACKAGE_PATH))
+    if table == "address_availability":
+        return False  # No public house-level results in the scraped cards.
+    region = row[1] if table == "tariff_fact" else row[0]
+    return region == REGION and url.startswith(SOURCE_PREFIX)
 
 
-def publish(connection: psycopg.Connection, facts: list[Fact]) -> int | None:
-    if not facts:
+def publish(connection, catalogue):
+    if not catalogue["catalog_offer"] or not catalogue["tariff_fact"]:
         raise ValueError("Cannot publish an empty catalogue")
     with connection.transaction():
-        # Two service replicas may fetch together; only one publishes at a time.
         connection.execute("SELECT pg_advisory_xact_lock(728194602)")
-        latest = connection.execute(
-            "SELECT id FROM call_qa.knowledge_snapshot ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        previous = []
-        if latest:
+        latest = connection.execute("SELECT max(id) FROM call_qa.knowledge_snapshot").fetchone()[0]
+        observed = datetime.now(timezone.utc)
+        pending = {}
+        changed = False
+        for table, fields in COLUMNS.items():
+            columns = ", ".join(fields.split()) + ", source_url, observed_at"
             previous = connection.execute(
-                """SELECT tariff_code, region, fact_key, value, unit,
-                          valid_from, valid_until, source_url, observed_at
-                   FROM call_qa.tariff_fact WHERE snapshot_id = %s""",
-                (latest[0],),
-            ).fetchall()
-        observed_at = datetime.now(timezone.utc)
-        imported = [
-            (f.tariff_code, f.region, f.fact_key, f.value, f.unit,
-             f.valid_from, f.valid_until, f.source_url, observed_at)
-            for f in facts
-        ]
-        # Keep facts maintained by other importers in the complete snapshot.
-        retained = [row for row in previous if not (
-            row[7].startswith(SOURCE_PREFIX) and row[1] == REGION
-        )]
-        combined = retained + imported
-        if latest and fingerprint([row[:8] for row in previous]) == fingerprint([row[:8] for row in combined]):
-            LOGGER.info("Catalogue unchanged, snapshot %s retained", latest[0])
+                f"SELECT {columns} FROM call_qa.{table} WHERE snapshot_id = %s", (latest,)
+            ).fetchall() if latest is not None else []
+            retained = [row for row in previous if not owns(table, row)]
+            combined = retained + [(*row, observed) for row in catalogue[table]]
+            changed |= {row[:-1] for row in previous} != {row[:-1] for row in combined}
+            pending[table] = columns, combined
+        if not changed:
+            LOGGER.info("Catalogue unchanged, snapshot %s retained", latest)
             return None
-        snapshot_id = connection.execute(
+        snapshot = connection.execute(
             "INSERT INTO call_qa.knowledge_snapshot DEFAULT VALUES RETURNING id"
         ).fetchone()[0]
         with connection.cursor() as cursor:
-            cursor.executemany(
-                """INSERT INTO call_qa.tariff_fact
-                   (snapshot_id, tariff_code, region, fact_key, value, unit,
-                    valid_from, valid_until, source_url, observed_at)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                [(snapshot_id, *row[:3], Jsonb(row[3]), *row[4:])
-                 for row in combined],
-            )
-        LOGGER.info("Published snapshot %s with %d facts", snapshot_id, len(combined))
-        return snapshot_id
+            for table, (columns, rows) in pending.items():
+                values = []
+                for row in rows:
+                    if table == "tariff_fact":
+                        row = (*row[:3], Jsonb(row[3]), *row[4:])
+                    values.append((snapshot, *row))
+                if values:
+                    placeholders = ", ".join(["%s"] * len(values[0]))
+                    cursor.executemany(
+                        f"INSERT INTO call_qa.{table} (snapshot_id, {columns}) VALUES ({placeholders})",
+                        values,
+                    )
+        LOGGER.info("Published snapshot %s: %s", snapshot, {table: len(rows) for table, (_, rows) in pending.items()})
+        return snapshot
 
 
 def update_once() -> int | None:
@@ -218,9 +299,9 @@ def update_once() -> int | None:
         follow_redirects=False,
         headers={"User-Agent": "SkyNetQA-TariffUpdater/1.0"},
     ) as client:
-        facts = scrape(client)
+        catalogue = scrape(client)
     with psycopg.connect(connect_timeout=10, autocommit=True) as connection:
-        return publish(connection, facts)
+        return publish(connection, catalogue)
 
 
 def main() -> None:

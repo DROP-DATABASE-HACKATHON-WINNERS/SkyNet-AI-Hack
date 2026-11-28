@@ -60,3 +60,21 @@ def test_no_false_eligibility_from_missing_conditions():
 def test_changed_layout_fails_instead_of_publishing_empty_data(html):
     with pytest.raises(ValueError):
         parse_tariff(html, URL)
+
+
+def test_tv_channels_follow_the_preceding_tariff_card():
+    from core.processes.skynet_data_update import COLUMNS, REGION, read_detail
+
+    rows = {name: set() for name in COLUMNS}
+    def channel_block(name):
+        return (f'<article class="sk-block"><header>Цифровое ТВ</header>'
+                f'<div class="text-xs font-rubik tracking-normal">{name}</div></article>')
+
+    html = (card("Тариф «T-100» 850 руб мес") + channel_block("Первый")
+            + card("Тариф «T-100 Pro» 950 руб мес") + channel_block("Второй HD"))
+    read_detail(html, URL, rows, {})
+    assert rows["tv_package_channel"] == {
+        ("internet-t-100", "первый", "Первый", URL),
+        ("internet-t-100-pro", "второй hd", "Второй HD", URL),
+    }
+    assert ("t-100", REGION, "name", "T-100", None, None, None, URL) in rows["tariff_fact"]
