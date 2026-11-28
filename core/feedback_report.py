@@ -118,7 +118,7 @@ def register_fonts():
 
 
 def render_feedback_pdf(
-    turns: Sequence[Turn], issues: Sequence[FeedbackIssue], replies: dict[tuple[int, bool], str]
+    turns: Sequence[Turn], issues: Sequence[FeedbackIssue], replies: dict[tuple[int, bool], str], *, report: str = ""
 ) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -156,6 +156,10 @@ def render_feedback_pdf(
 
     def replacement(value: str) -> str:
         return f'<font color="#1c633b" backColor="#e5f5e9">{html_text(value)}</font>'
+
+    if report:
+        section("Обратная связь для оператора", "Согласованный разбор")
+        story.extend(Paragraph(html_text(line), body) for line in report.splitlines() if line.strip())
 
     section("1. Исходный диалог", "Красным выделены активные замечания.")
     for index, turn in enumerate(turns):

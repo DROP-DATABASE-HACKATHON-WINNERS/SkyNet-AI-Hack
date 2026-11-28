@@ -1,8 +1,0 @@
-on: workflow_dispatch
-
-jobs:
-  placeholder:
-    if: false
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "Placeholder"

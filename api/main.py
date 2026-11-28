@@ -11,21 +11,12 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> origin/main
 from api.recordings import router as recordings_router
 from api.recordings import require_access
 from api.review import router as review_router
 from core.engine import run_pipeline
 from core.schemas import TaskInput, TaskOutput
 
-<<<<<<< HEAD
-=======
->>>>>>> origin/dima_a1_blok1
-=======
->>>>>>> origin/main
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 
@@ -96,15 +87,6 @@ class SPAFiles(StaticFiles):
 
 
 def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
-<<<<<<< HEAD
-<<<<<<< HEAD
-    app = FastAPI(lifespan=lifespan)
-    app.state.bot_task = None
-    app.include_router(recordings_router)
-=======
-    app = FastAPI(title="SkyNet QA", version="0.1.0", lifespan=lifespan)
->>>>>>> origin/dima_a1_blok1
-=======
     app = FastAPI(lifespan=lifespan)
     app.state.bot_task = None
     app.include_router(recordings_router)
@@ -114,16 +96,16 @@ def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
 
         workspace = create_workspace(static_dir=None, api_prefix="/api/workspace")
         app.include_router(workspace.router, dependencies=[Depends(require_access)])
->>>>>>> origin/main
 
     @app.get("/health")
     async def health() -> dict[str, str | bool]:
         task = app.state.bot_task
         return {"status": "ok", "bot_enabled": task is not None and not task.done()}
 
-    @app.post("/api/predict", response_model=TaskOutput)
-    def predict(task: TaskInput) -> TaskOutput:
-        return run_pipeline(task)
+    if not os.getenv("FINAL_PIPELINE"):
+        @app.post("/api/predict", response_model=TaskOutput)
+        def predict(task: TaskInput) -> TaskOutput:
+            return run_pipeline(task)
 
     if static_dir.is_dir():
         static = SPAFiles(directory=static_dir, html=True)

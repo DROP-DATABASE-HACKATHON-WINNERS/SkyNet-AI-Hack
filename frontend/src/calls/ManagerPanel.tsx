@@ -52,7 +52,7 @@ export function ManagerPanel({ workspace, draft, hasTranscript, busy, onChange, 
     <div className="flex flex-wrap gap-2">
       <Button aria-haspopup="dialog" onClick={onWrite}><Mail className="size-4" aria-hidden="true" /> Написать письмо</Button>
       <Button variant="outline" disabled={busy || !workspace.aiConfigured || !hasTranscript} onClick={onReview}>
-        <Sparkles className="size-4" aria-hidden="true" /> Найти ошибки и упущенные возможности
+        <Sparkles className="size-4" aria-hidden="true" /> Открыть разбор
       </Button>
     </div>
     {review.findings.length > 0 && <ul className="findings">{review.findings.map(item => <li className="rounded-xl border border-line p-3" key={item.id}>

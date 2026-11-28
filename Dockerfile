@@ -40,4 +40,18 @@ COPY experiments/block2 experiments/block2
 USER app
 CMD ["python", "-m", "pipelines.worker"]
 
+FROM runtime AS final_audio
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+COPY requirements-block1.txt .
+RUN pip install --no-cache-dir -r requirements-block1.txt "transformers==5.24.1"
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib
+COPY core core
+COPY experiments/block2 experiments/block2
+COPY pipelines pipelines
+USER app
+
+FROM nginx:stable-alpine AS web
+COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=frontend /build-output/static/ /usr/share/nginx/html/
+
 FROM app AS default

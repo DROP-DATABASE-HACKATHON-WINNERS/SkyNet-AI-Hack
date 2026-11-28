@@ -40,7 +40,7 @@ class DraftInput(BaseModel):
     demoRecipient: MailAddress | None = None
     summary: str = Field(default="", max_length=6000)
     subject: str = Field(default="", max_length=180, pattern=r"^[^\r\n]*$")
-    body: str = Field(default="", max_length=16_000)
+    body: str = Field(default="", max_length=1_000_000)
     mailNote: str | None = Field(default=None, max_length=500)
     corrections: dict[str, Annotated[str, Field(max_length=1500)]] | None = Field(default=None, max_length=100)
 
@@ -221,7 +221,7 @@ def get_review(recording_id: str, response: Response, workspace: Workspace):
     state = catalogue(workspace)
     response.headers.update(NO_CACHE)
     return {"review": review_for(state, recording_id), "operators": list(state.operators.values()),
-            "aiConfigured": not workspace and ai_enabled(), "mailConfigured": True,
+            "aiConfigured": bool(os.getenv("FINAL_PIPELINE") or (not workspace and ai_enabled())), "mailConfigured": mail_enabled() if os.getenv("FINAL_PIPELINE") else True,
             "requiresMailProfile": bool(workspace) or not mail_enabled()}
 
 
@@ -320,6 +320,28 @@ TASKS = {
 @router.post("/calls/{recording_id}/chat")
 def call_chat(recording_id: str, payload: ChatInput, response: Response, workspace: Workspace):
     transcript = transcript_for_review(recording_id, workspace)
+    if os.getenv("FINAL_PIPELINE") and payload.action != "question":
+        from api.final_review import review_action
+        if recording_id != DEMO_ID and payload.action != "summary":
+            from pipelines.recording_job import result_key
+            backend = storage()
+            try:
+                head = backend.client.head_object(Bucket=backend.bucket, Key=result_key(object_key(recording_id, workspace)))
+            except (BotoCoreError, ClientError) as exc:
+                raise s3_error(exc) from exc
+            if head.get("Metadata", {}).get("status") != "ready":
+                raise HTTPException(409, "Дождитесь успешного разбора записи.")
+        current = review_for(catalogue(workspace), recording_id)
+        output = review_action(payload.action, transcript, current, feedback_issues(current, transcript))
+        if payload.action == "corrections" or (payload.action == "summary" and payload.persistSummary):
+            def save(state):
+                latest = review_for(state, recording_id)
+                if latest != current:
+                    raise HTTPException(409, "Разбор изменился. Повторите запрос.")
+                field = "corrections" if payload.action == "corrections" else "summary"
+                state.reviews[recording_id] = latest.model_copy(update={field: output[field]})
+            output["review"] = persist(save, workspace).reviews[recording_id]
+        return output
     if not payload.router and (workspace or not ai_enabled()):
         raise HTTPException(503, "Подключите AI-провайдер в настройках.")
     endpoint = "https://routerai.ru/api/v1" if payload.router else os.getenv("REVIEW_LLM_BASE_URL", "https://routerai.ru/api/v1")
@@ -441,7 +463,7 @@ def feedback_pdf(review: Review, transcript: list[PublishedPhrase]) -> bytes:
     replies = final_replies(issues, review.corrections)
     if any((issue.reply, issue.insert) not in replies for issue in issues):
         raise HTTPException(422, "Заполните исправления для всех ошибок и сохраните черновик.")
-    return render_feedback_pdf(transcript, issues, replies)
+    return render_feedback_pdf(transcript, issues, replies, report=review.body if os.getenv("FINAL_PIPELINE") else "")
 
 
 @router.get("/calls/{recording_id}/report.pdf")
@@ -480,6 +502,8 @@ def send_feedback(recording_id: str, response: Response, workspace: Workspace, p
     mail = payload.mail if payload else None
     include_audio = payload.includeAudio if payload else True
     external_mail = mail_enabled()
+    if os.getenv("FINAL_PIPELINE") and not external_mail:
+        raise HTTPException(503, "Почтовый сервис не настроен.")
     if not mail and (workspace or not external_mail):
         raise HTTPException(422, "Подключите свой почтовый ящик в технических настройках.")
     if mail:

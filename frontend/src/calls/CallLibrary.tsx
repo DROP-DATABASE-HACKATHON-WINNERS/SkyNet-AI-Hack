@@ -17,7 +17,7 @@ export type LibraryView = { query: string; status: string; page: number; mode: '
 export const initialLibraryView: LibraryView = { query: '', status: 'all', page: 1, mode: 'all' }
 
 function analysisStatus(call: CallRecord) {
-  return call.priorityScore == null ? call.analysis.status : 'ready'
+  return call.priorityScore == null ? (call.pipelineStatus ?? call.analysis.status) : 'ready'
 }
 
 function CallRows({ calls }: { calls: CallRecord[] }) {
@@ -35,8 +35,8 @@ function CallRows({ calls }: { calls: CallRecord[] }) {
               {call.demo && <><span aria-hidden="true">·</span><span>Демо</span></>}
             </span>
           </span>
-          <Badge variant={call.priorityScore == null ? statuses[call.analysis.status].tone : call.priorityScore >= 50 ? 'error' : call.priorityScore > 0 ? 'warning' : 'success'}>
-            {call.priorityScore == null ? statuses[call.analysis.status].label : `Критичность ${call.priorityScore} из 100`}
+          <Badge variant={call.priorityScore == null ? statuses[call.pipelineStatus ?? call.analysis.status].tone : call.priorityScore >= 50 ? 'error' : call.priorityScore > 0 ? 'warning' : 'success'}>
+            {call.priorityScore == null ? statuses[call.pipelineStatus ?? call.analysis.status].label : `Критичность ${call.priorityScore} из 100`}
           </Badge>
           <ChevronRight className="call-link-arrow size-4" aria-hidden="true" />
         </RouteLink>

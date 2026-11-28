@@ -44,7 +44,7 @@ async def fact_lookup(payload: dict):
 
 
 @app.post("/emotions")
-async def emotions(targets: list[dict]):
+async def emotions(targets: list[dict], include_evidence: bool = False):
     results = {}
     async with httpx.AsyncClient(timeout=60) as client:
         for start in range(0, len(targets), 12):
@@ -58,5 +58,6 @@ async def emotions(targets: list[dict]):
             rows = validate_batch(batch, json.loads(response.json()["choices"][0]["message"]["content"]))
             for item in batch:
                 ident = item["id"]
-                results[ident] = text_vote(ident, item["text"], rows[ident])
+                vote = text_vote(ident, item["text"], rows[ident])
+                results[ident] = {"vote": vote, "quote": rows[ident].get("quote")} if include_evidence else vote
     return results

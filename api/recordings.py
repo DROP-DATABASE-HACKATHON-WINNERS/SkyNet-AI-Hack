@@ -1,3 +1,4 @@
+import json
 import hashlib
 import hmac
 import logging
@@ -48,7 +49,7 @@ class AccessRequest(BaseModel):
 class PublishedPhrase(BaseModel):
     at: float = Field(ge=0, allow_inf_nan=False)
     end: float = Field(ge=0, allow_inf_nan=False)
-    speaker: Literal["Оператор", "Клиент"]
+    speaker: Literal["Оператор", "Клиент", "Неизвестно"]
     text: str = Field(min_length=1, max_length=3000)
 
 
@@ -178,7 +179,7 @@ def recording_transcript(
         result = backend.client.get_object(Bucket=backend.bucket, Key=f"{prefix}{recording_id}.json")
         body = result["Body"]
         try:
-            limit = 128 * 1024
+            limit = 8 * 1024**2 if manager and os.getenv("FINAL_PIPELINE") else 128 * 1024
             if result["ContentLength"] > limit:
                 logger.warning("Transcript exceeds size limit for %s", recording_id)
                 return None
@@ -216,6 +217,17 @@ def describe_recordings(
                 continue
             raise failure from error
         record = descriptor(recording_id, details)
+        if catalogue is not None and os.getenv("FINAL_PIPELINE"):
+            from pipelines.recording_job import result_key
+            try:
+                head = backend.client.head_object(Bucket=backend.bucket, Key=result_key(object_key(recording_id, workspace)))
+                status = head.get("Metadata", {}).get("status")
+                # List cards carry only status. The detail route loads the full report.
+                if status in {"ready", "processing", "error"}:
+                    record["pipelineStatus"] = status
+            except ClientError as error:
+                if s3_error(error).status_code != 404:
+                    raise s3_error(error) from error
         if catalogue is not None:
             record.update(public_review_metadata(catalogue, recording_id))
         records.append(record)
@@ -348,7 +360,21 @@ async def save_call(request: Request, response: Response,
         except (BotoCoreError, ClientError) as error:
             raise s3_error(error) from error
     response.headers.update(NO_CACHE)
-    return descriptor(recording_id, details)
+    record = descriptor(recording_id, details)
+    if os.getenv("FINAL_PIPELINE"):
+        from redis import Redis
+        from rq import Queue
+        from pipelines.recording_job import result_key, publish
+        backend = storage()
+        record["analysis"] = {"status": "processing"}
+        publish(backend, result_key(key), record["analysis"])
+        try:
+            Queue("recordings", connection=Redis.from_url(os.environ["REDIS_URL"])).enqueue(
+                "pipelines.recording_job.process", recording_id, workspace, key, job_timeout=3600)
+        except Exception:
+            record["analysis"] = {"status": "error", "message": "Очередь обработки недоступна."}
+            publish(backend, result_key(key), record["analysis"])
+    return record
 
 
 @router.get("/{recording_id}")
@@ -363,9 +389,73 @@ def get_call(recording_id: str, request: Request, response: Response):
     record = descriptor(recording_id, details)
     manager = bool(workspace or unlocked(request, access_secret()))
     record["transcript"] = recording_transcript(backend, recording_id, record["duration"], manager=manager, workspace=workspace)
+    if manager and os.getenv("FINAL_PIPELINE"):
+        from pipelines.recording_job import result_key
+        try:
+            obj = backend.client.get_object(Bucket=backend.bucket, Key=result_key(object_key(recording_id, workspace)))
+            with obj["Body"] as stream:
+                data = json.load(stream)
+            record["analysis"] = {k: data[k] for k in ("status", "message", "result") if k in data}
+            if report := data.get("block3"):
+                record["analysis"]["result"]["reviewHistory"] = report["history"]
+                record["analysis"]["result"]["pending"] = report["pending"]
+        except ClientError as exc:
+            if s3_error(exc).status_code != 404:
+                raise s3_error(exc) from exc
     if manager:
         record.update(public_review_metadata(manager_catalogue(backend, workspace), recording_id))
     return record
+
+
+@router.get("/{recording_id}/block1")
+def get_block1(recording_id: str, response: Response, workspace: str | None = Depends(require_workspace)):
+    from pipelines.recording_job import result_key
+    backend = storage()
+    key = result_key(object_key(recording_id, workspace))
+    try:
+        obj = backend.client.get_object(Bucket=backend.bucket, Key=key)
+        with obj["Body"] as stream:
+            data = json.load(stream)
+    except (BotoCoreError, ClientError) as exc:
+        raise s3_error(exc) from exc
+    response.headers.update(NO_CACHE)
+    if "block1" in data:
+        return data["block1"]
+    response.status_code = 202 if data["status"] == "processing" else 409
+    return {"status": data["status"]}
+
+
+class PolicyComment(BaseModel):
+    finding_index: int = Field(ge=0)
+    comment: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/{recording_id}/policy-feedback", dependencies=[Depends(require_access)])
+def policy_feedback(recording_id: str, payload: PolicyComment, request: Request):
+    import httpx
+    from pipelines.recording_job import result_key
+    workspace = recording_workspace(request, recording_id)
+    backend = storage()
+    try:
+        obj = backend.client.get_object(Bucket=backend.bucket, Key=result_key(object_key(recording_id, workspace)))
+        with obj["Body"] as stream:
+            report = json.load(stream).get("block3")
+    except ClientError as exc:
+        raise s3_error(exc) from exc
+    if not report or payload.finding_index >= len(report["findings"]):
+        raise HTTPException(409, "Замечание из завершённого разбора не найдено.")
+    call = report["call"]
+    body = dict(call=call, policy_version=call["policy_version"], comment=payload.comment,
+                finding=report["findings"][payload.finding_index]["comment"])
+    try:
+        reply = httpx.post("http://policy:8000/policy/feedback", json=body, timeout=120,
+                           headers={"Authorization": "Bearer " + os.getenv("BLOCK4_EDITOR_TOKEN", "")})
+        reply.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(exc.response.status_code, "Изменение политики отклонено.") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(503, "Сервис политики недоступен.") from exc
+    return reply.json()
 
 
 @router.get("/{recording_id}/audio")

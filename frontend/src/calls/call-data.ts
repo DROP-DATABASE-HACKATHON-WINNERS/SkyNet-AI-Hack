@@ -1,4 +1,4 @@
-export type Speaker = 'Оператор' | 'Клиент'
+export type Speaker = 'Оператор' | 'Клиент' | 'Неизвестно'
 export type Emotion = 'спокойно' | 'напряжённо' | 'нейтрально'
 
 export type Utterance = {
@@ -10,10 +10,12 @@ export type Utterance = {
   issue?: string
 }
 
-type Finding = { title: string; detail: string; at: number }
+type Finding = { kind?: 'error' | 'opportunity'; title: string; detail: string; at: number }
 
 export type CallAnalysis = {
   summary: string
+  reviewHistory?: unknown[]
+  pending?: { comment?: string; reason?: string; question?: string }[]
   findings: Finding[]
   transcript: Utterance[]
 }
@@ -30,6 +32,7 @@ export type CallRecord = {
   fileName: string
   audio: string
   duration: number
+  pipelineStatus?: "ready" | "processing" | "error"
   converted?: boolean
   demo?: boolean
   transcript?: Utterance[] | null

@@ -1,6 +1,6 @@
 import type { CallRecord } from './call-data'
 
-export type RecordingsAccess = { configured: boolean; unlocked: boolean; publicAvailable: boolean }
+export type RecordingsAccess = { configured: boolean; shared?: boolean; unlocked: boolean; publicAvailable: boolean }
 export type RecordingsPage = { records: CallRecord[]; cursor: string | null }
 const base = '/api/calls'
 
@@ -37,5 +37,17 @@ export function storeRecording({ blob, fileName, duration, converted }: { blob: 
       'Content-Type': 'audio/mpeg', 'X-Recording-Name': encodeURIComponent(fileName),
       'X-Recording-Duration': String(duration), 'X-Recording-Converted': String(converted),
     },
+  })
+}
+
+export function commentOnPolicy(id: string, finding_index: number, comment: string) {
+  return request('/' + encodeURIComponent(id) + '/policy-feedback', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ finding_index, comment })
+  })
+}
+
+export function openSharedWorkspace(code: string) {
+  return request<RecordingsAccess>('/session', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
   })
 }

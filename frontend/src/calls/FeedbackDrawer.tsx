@@ -129,6 +129,10 @@ export function FeedbackDrawer({ open, call, workspace, draft, mail, busy, onClo
               </Select>
             </label>
           )}
+          {draft.body && <label className="grid gap-2 text-sm font-semibold">Обратная связь для оператора
+            <Textarea rows={7} maxLength={1000000} value={draft.body} disabled={busy}
+              onChange={event => onChange({ ...draft, body: event.currentTarget.value })} />
+          </label>}
           <label className="grid gap-2 text-sm font-semibold">Тема письма
             <Input maxLength={180} value={draft.subject} disabled={busy} onChange={event => onChange({ ...draft, subject: event.currentTarget.value })} />
           </label>

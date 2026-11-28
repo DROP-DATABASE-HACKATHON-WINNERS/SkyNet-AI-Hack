@@ -1,16 +1,16 @@
-# База данных SkyNet
+# Архивная схема PostgreSQL SkyNet
 
-PostgreSQL 17 хранит звонки, результаты пайплайна и историю ревью в схеме `call_qa`. PostgreSQL и запуск миграций вынесены в отдельные сервисы Docker Compose. MP3 хранится в RustFS S3, в БД хранится постоянный URI объекта.
+В предыдущем пайплайне PostgreSQL 17 хранит звонки, результаты пайплайна и историю ревью в схеме `call_qa`. PostgreSQL и запуск миграций вынесены в отдельные сервисы Docker Compose. MP3 хранится в RustFS S3, в БД хранится постоянный URI объекта.
 
 ## Локальный запуск
 
 Из корня репозитория с Docker Compose v2.24 или новее:
 
 ```sh
-docker compose up --build -d
+docker compose -p skynet-legacy-db -f api/db/compose.yaml up -d
 ```
 
-Compose поднимает PostgreSQL, применяет миграции через Flyway и запускает приложение после успешного завершения миграций. Интерфейс доступен на `http://127.0.0.1:8000`, проверка API — на `/health`. Порт приложения задаётся через `SKYNET_APP_PORT`. Для автономного запуска только БД и миграций используйте `docker compose -f api/db/compose.yaml up -d`. Оба способа по умолчанию используют один Compose-проект и том базы.
+Автономный Compose запускает PostgreSQL и Flyway. Для текущей семиблочной сборки см. [корневой README](../../README.md).
 
 С хоста строка подключения по умолчанию:
 
@@ -21,15 +21,15 @@ postgresql://skynet:skynet_local@127.0.0.1:55432/skynet
 Из контейнера в сети этого Compose используйте `db:5432`. В SQL используйте имена вида `call_qa.call_recording` или устанавливайте `search_path` при получении соединения. Переменные `SKYNET_DB_PORT`, `SKYNET_DB_NAME`, `SKYNET_DB_USER` и `SKYNET_DB_PASSWORD` переопределяют локальные значения. Имя БД, пользователь и пароль из Compose применяются PostgreSQL при первичной инициализации тома. Порт опубликован только на loopback. Для локальной остановки с сохранением данных:
 
 ```sh
-docker compose down
+docker compose -p skynet-legacy-db -f api/db/compose.yaml down
 ```
 
 ## Миграции
 
-Flyway записывает версии и контрольные суммы в `call_qa.flyway_schema_history`. После обновления ветки снова выполните `docker compose up --build -d`. Применённые миграции сохраняйте без правок и добавляйте следующий файл `migrations/V008__description.sql`. Для локального просмотра схемы:
+Flyway записывает версии и контрольные суммы в `call_qa.flyway_schema_history`. После обновления ветки снова выполните `docker compose -p skynet-legacy-db -f api/db/compose.yaml up -d`. Применённые миграции сохраняйте без правок и добавляйте следующий файл `migrations/V008__description.sql`. Для локального просмотра схемы:
 
 ```sh
-docker compose exec db psql -U skynet -d skynet -c '\\dt call_qa.*'
+docker compose -p skynet-legacy-db -f api/db/compose.yaml exec db psql -U skynet -d skynet -c '\\dt call_qa.*'
 ```
 
 ## Физическая модель предметной области
@@ -292,7 +292,7 @@ erDiagram
 Flyway создаёт роль без пароля. После развёртывания задайте пароль интерактивно от имени администратора (для настроек Compose по умолчанию):
 
 ```sh
-docker compose exec db psql -U skynet -d skynet -c '\password skynet_tariff_reader'
+docker compose -p skynet-legacy-db -f api/db/compose.yaml exec db psql -U skynet -d skynet -c '\password skynet_tariff_reader'
 ```
 
 Используйте отдельное соединение tool с логином `skynet_tariff_reader` и передавайте пароль через секрет приложения. В контейнерной сети адрес базы — `db:5432`. Backend передаёт в параметризованный запрос ID снимка, тариф, регион и дату звонка, а модель получает результат lookup. Доступ к административному соединению и выполнение произвольного SQL в контракт tool не входят. При добавлении схем с данными пользователей не выдавайте им доступ через `PUBLIC` или членство роли tool в других ролях.

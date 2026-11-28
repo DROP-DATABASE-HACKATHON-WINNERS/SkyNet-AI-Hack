@@ -1,170 +1,101 @@
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> origin/main
 name: skynet-call-qa
-
-include:
-  - ./api/db/compose.yaml
-
+x-service: &service
+  image: ${COMPOSE_PROJECT_NAME:-skynet-call-qa}-backend
+  pull_policy: never
+x-storage: &storage
+  S3_ENDPOINT: ${S3_ENDPOINT:-}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+  S3_BUCKET: ${S3_BUCKET:-team-datasets}
+x-router: &router
+  ROUTERAI_API_KEY: ${ROUTERAI_API_KEY:-}
 services:
+  frontend:
+    build: {context: ., target: web}
+    ports: ["127.0.0.1:${SKYNET_APP_PORT:-8000}:8080"]
+    depends_on: [app]
   app:
-    build:
-      context: .
-      target: app
-    depends_on:
-      analysis:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    env_file:
-      - path: .env
-        required: false
-    environment: &runtime
-      BLOCK3_GPT_KEY: ${BLOCK3_GPT_KEY:-}
-      EMOTION_TEXT_URL: ${EMOTION_TEXT_URL:-}
-      ASR_STEREO_ROLES: ${ASR_STEREO_ROLES:-}
-      EMOTION_AUDIO_MODEL: ${EMOTION_AUDIO_MODEL:-}
-      TARIFF_READER_PASSWORD: ${TARIFF_READER_PASSWORD:-skynet_reader_local}
-      SKYNET_PRODUCT_DB: "1"
-      SKYNET_WORKSPACE_ENABLED: "1"
+    <<: *service
+    build: {context: ., target: app}
+    environment:
+      <<: *storage
+      APP_ENV: ${APP_ENV:-development}
+      RECORDINGS_ACCESS_TOKEN: ${RECORDINGS_ACCESS_TOKEN:-}
+      BLOCK4_EDITOR_TOKEN: ${BLOCK4_EDITOR_TOKEN:-}
+      FEEDBACK_SERVICE_TOKEN: ${FEEDBACK_SERVICE_TOKEN:-}
+      FEEDBACK_SIGNATURE: ${FEEDBACK_SIGNATURE:-}
+      REVIEW_LLM_MODEL: ${REVIEW_LLM_MODEL:-}
+      REVIEW_LLM_API_KEY: ${REVIEW_LLM_API_KEY:-}
+      REVIEW_LLM_BASE_URL: ${REVIEW_LLM_BASE_URL:-https://routerai.ru/api/v1}
+      FINAL_PIPELINE: "1"
       REDIS_URL: redis://redis:6379/0
-      BLOCK3_POLICY_VERSION: ${BLOCK3_POLICY_VERSION:-review-v1}
-      BLOCK3_POLICY_PROMPT: ${BLOCK3_POLICY_PROMPT:-Проверяй полноту ответов, точность тарифных условий и эмпатию по репликам.}
-      ASR_MODEL: ${ASR_MODEL:-tiny}
-      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
-      LOCAL_AUDIO_DIR: /app/data/audio
-      FEEDBACK_SERVICE_URL: ${FEEDBACK_SERVICE_URL:-http://feedback:8000}
-      PGHOST: db
-      PGPORT: "5432"
-      PGDATABASE: ${SKYNET_DB_NAME:-skynet}
-      PGUSER: ${SKYNET_DB_USER:-skynet}
-      PGPASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
-    volumes:
-      - recordings:/app/data
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 4s
-      timeout: 3s
-      retries: 20
-    ports:
-      - "127.0.0.1:${SKYNET_APP_PORT:-8000}:8000"
-
-  side_processes:
-    build:
-      context: .
-      dockerfile: core/processes/Dockerfile
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
+      FEEDBACK_SERVICE_URL: http://mail:8000
+    depends_on: [redis]
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes: [queue:/data]
+  audio_worker:
+    build: {context: ., target: final_audio}
+    gpus: all
     environment:
-      PGHOST: db
-      PGPORT: "5432"
-      PGDATABASE: ${SKYNET_DB_NAME:-skynet}
-      PGUSER: ${SKYNET_DB_USER:-skynet}
-      PGPASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
-<<<<<<< HEAD
-    ports:
-      - "127.0.0.1:${SKYNET_APP_PORT:-8000}:8000"
-=======
-services:
-  postgres:
-    image: postgres:17-alpine
+      <<: *storage
+      HF_HUB_OFFLINE: "1"
+      BLOCK1_MODE: ${BLOCK1_MODE:-mixed}
+      BLOCK1_LEFT_ROLE: ${BLOCK1_LEFT_ROLE:-unknown}
+      BLOCK1_ASR_DIR: /models/asr
+      BLOCK1_DIAR_DIR: /models/diar
+      HUBERT_DIR: /models/emotion
+    volumes: ["${SKYNET_MODEL_DIR:-./models}:/models:ro"]
+    command: rq worker recordings --path /app --url redis://redis:6379/0
+    depends_on: [redis, analysis, summary, emotion]
+  policy:
+    <<: *service
     environment:
-      POSTGRES_DB: skynet
-      POSTGRES_USER: skynet
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-skynet-local-dev}
-    ports:
-      - "127.0.0.1:5432:5432"
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-=======
-      SKYNET_UPDATE_INTERVAL_SECONDS: ${SKYNET_UPDATE_INTERVAL_SECONDS:-21600}
-      SKYNET_UPDATE_RETRY_SECONDS: ${SKYNET_UPDATE_RETRY_SECONDS:-300}
-    restart: unless-stopped
+      <<: *router
+      BLOCK4_EDITOR_TOKEN: ${BLOCK4_EDITOR_TOKEN:-}
+    command: uvicorn core.block4.app:app_from_env --factory --host 0.0.0.0 --port 8000
+    volumes: [policy:/app/data]
+  facts:
+    <<: *service
+    environment: *router
+    command: uvicorn core.block5.api:app --host 0.0.0.0 --port 8000
+    volumes: ["./data/block5:/app/data/block5:ro"]
+  emotion:
+    <<: *service
+    environment:
+      EMOTION_TEXT_URL: https://routerai.ru/api/v1/chat/completions
+      EMOTION_TEXT_KEY: ${ROUTERAI_API_KEY:-}
+      EMOTION_TEXT_MODEL: z-ai/glm-5.3-flash
+    command: uvicorn pipelines.final_services:emotion_app --host 0.0.0.0 --port 8000
   analysis:
-    build:
-      context: .
-      target: app
-    command: uvicorn pipelines.analysis_service:app --host 0.0.0.0 --port 8000
->>>>>>> origin/main
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 4s
-      timeout: 3s
-      retries: 20
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
+    <<: *service
     environment:
-      PGHOST: db
-      PGDATABASE: ${SKYNET_DB_NAME:-skynet}
-      PGUSER: skynet_tariff_reader
-      PGPASSWORD: ${TARIFF_READER_PASSWORD:-skynet_reader_local}
       BLOCK3_GPT_URL: ${BLOCK3_GPT_URL:-}
       BLOCK3_GPT_MODEL: ${BLOCK3_GPT_MODEL:-}
       BLOCK3_GPT_KEY: ${BLOCK3_GPT_KEY:-}
-      BLOCK3_POLICY_URL: ${BLOCK3_POLICY_URL:-}
-      BLOCK3_FACT_URL: http://127.0.0.1:8000/fact
-      EMOTION_TEXT_URL: ${EMOTION_TEXT_URL:-}
-      EMOTION_TEXT_MODEL: ${EMOTION_TEXT_MODEL:-}
-      EMOTION_TEXT_KEY: ${EMOTION_TEXT_KEY:-}
-
+      BLOCK5_SNAPSHOT_ID: ${BLOCK5_SNAPSHOT_ID:-089998ab249c3224b89fde8301469db9031fa445731974a3a0df2305bd4daeb9}
+    command: uvicorn pipelines.final_services:analysis_app --host 0.0.0.0 --port 8000
+    depends_on: [policy, facts]
+  summary:
+    <<: *service
+    environment: *router
+    command: uvicorn pipelines.final_services:summary_app --host 0.0.0.0 --port 8000
   feedback:
-    profiles: [feedback]
-    build:
-      context: .
-      target: app
-    command: uvicorn pipelines.feedback_service:app --host 0.0.0.0 --port 8000
+    <<: *service
+    environment: *router
+    command: uvicorn pipelines.final_services:feedback_app --host 0.0.0.0 --port 8000
+  mail:
+    <<: *service
     environment:
       FEEDBACK_SERVICE_TOKEN: ${FEEDBACK_SERVICE_TOKEN:-}
       SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_FROM: ${SMTP_FROM:-}
       SMTP_TLS: ${SMTP_TLS:-starttls}
+      SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-}
-
-  redis:
-    image: redis:7-alpine
-    volumes:
-      - queue:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 3s
-      timeout: 2s
-      retries: 20
-
-  audio_worker:
-    build:
-      context: .
-      target: audio
-      args:
-        INSTALL_HUBERT: ${INSTALL_HUBERT:-0}
-    depends_on:
-      app:
-        condition: service_healthy
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      <<: *runtime
-      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
-    volumes:
-      - recordings:/app/data
-      - model_cache:/home/app/.cache
-    command: python -m pipelines.worker
-    restart: unless-stopped
-
+    command: uvicorn pipelines.feedback_service:app --host 0.0.0.0 --port 8000
 volumes:
-<<<<<<< HEAD
-  postgres-data:
-  redis-data:
->>>>>>> origin/dima_a1_blok1
-=======
-  recordings:
   queue:
-  model_cache:
->>>>>>> origin/main
+  policy:
