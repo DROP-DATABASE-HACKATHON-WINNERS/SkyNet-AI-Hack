@@ -7,8 +7,28 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
 
+from core.analysis import analyze_call, build_summary, final_feedback
+from core.database import SessionLocal, init_database
+from core.models import (
+    Call,
+    CallTranscription,
+    ChatMessage,
+    CoverageEntry,
+    Finding,
+    TariffOffer,
+    TranscriptSegment,
+    new_id,
+)
+from core.queueing import configured_backend, enqueue_transcription
+from core.storage import RecordingStorage
+from core.transcript import parse_transcript, replace_segments
+from core.transcription_store import (
+    ensure_request,
+    mark_awaiting,
+    mark_manual,
+    normalize_routing,
+)
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -18,13 +38,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
-
-from core.analysis import analyze_call, build_summary, final_feedback
-from core.database import SessionLocal, init_database
-from core.models import Call, ChatMessage, CoverageEntry, Finding, TariffOffer, TranscriptSegment, new_id
-from core.queueing import enqueue_transcription
-from core.storage import RecordingStorage
-from core.transcript import parse_transcript, replace_segments
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
@@ -73,6 +86,7 @@ def _refresh_call_priority(call: Call) -> None:
 
 
 def _call_json(call: Call, *, detail: bool = False) -> dict:
+    transcription = call.transcription
     data = {
         "id": call.id, "agent_name": call.agent_name, "customer_address": call.customer_address,
         "source_file": call.source_file, "duration_seconds": call.duration_seconds,
@@ -80,6 +94,9 @@ def _call_json(call: Call, *, detail: bool = False) -> dict:
         "processing_error": call.processing_error, "review_status": call.review_status,
         "priority_score": call.priority_score, "priority_reasons": call.priority_reasons,
         "summary": call.summary, "final_feedback": call.final_feedback,
+        "transcript_mode": transcription.mode if transcription else None,
+        "left_role": transcription.left_role if transcription else None,
+        "block1_status": transcription.status if transcription else None,
         "created_at": call.created_at.isoformat() if call.created_at else None,
         "finding_count": sum(item.status == "proposed" for item in call.findings),
     }
@@ -187,8 +204,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             async with bot.context():
                 await dispatcher.start_polling(bot, handle_signals=False, close_bot_session=False, handle_as_tasks=False)
-        except Exception:
-            logger.exception("Telegram polling stopped")
+        except Exception as error:  # noqa: BLE001 - keep bot credentials out of logs
+            logger.warning("Telegram polling stopped (%s)", type(error).__name__)
 
     task = asyncio.create_task(poll(), name="telegram-polling")
     app.state.bot_task = task
@@ -237,12 +254,18 @@ def _store_upload(file: UploadFile | None, agent_name: str, address: str | None,
         content = file.file.read(MAX_AUDIO_BYTES + 1)
         if len(content) > MAX_AUDIO_BYTES:
             raise HTTPException(status_code=413, detail="Файл превышает лимит 100 МБ.")
-        call.source_file = Path(file.filename or "recording.mp3").name
+        filename = Path(file.filename or "recording.mp3").name
+        call.source_file = filename
         try:
-            call.audio_key = RecordingStorage().save(content, call.source_file, call.id)
+            call.audio_key = RecordingStorage().save(content, filename, call.id)
         except Exception as error:
-            logger.exception("Could not save uploaded recording")
-            raise HTTPException(status_code=503, detail=f"Не удалось сохранить аудио: {error}") from error
+            # Do not expose or log storage exception text (possible credentials).
+            logger.warning(
+                "Could not save uploaded recording (%s)", type(error).__name__
+            )
+            raise HTTPException(
+                status_code=503, detail="Не удалось сохранить аудио."
+            ) from error
     if transcript and transcript.strip():
         call.processing_status = "analysis_ready"
         call.processing_stage = "manual_transcript"
@@ -251,6 +274,30 @@ def _store_upload(file: UploadFile | None, agent_name: str, address: str | None,
         call.processing_stage = "awaiting_asr"
         call.processing_error = "Запись сохранена. Добавьте расшифровку или настройте ASR worker."
     return call
+
+
+def _routing(transcript_mode: str, left_role: str) -> tuple[str, str]:
+    try:
+        return normalize_routing(transcript_mode, left_role)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def _queue_unavailable_message(mode: str, backend: str | None) -> str:
+    if backend is None:
+        if mode == "separate":
+            return (
+                "Режим separate требует BLOCK1_ASR_DIR; mono ASR для него не используется. "
+                "Добавьте расшифровку вручную или настройте Block 1."
+            )
+        return (
+            "ASR не настроен: задайте BLOCK1_ASR_DIR или ASR_MODEL для mixed. "
+            "Можно добавить расшифровку вручную."
+        )
+    return (
+        "Запись сохранена, но поставить ASR в очередь не удалось: проверьте REDIS_URL "
+        "и audio worker или добавьте расшифровку вручную."
+    )
 
 
 def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
@@ -281,47 +328,152 @@ def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
         with SessionLocal() as session:
             return _call_json(_get_call(session, call_id), detail=True)
 
+    @app.get("/api/calls/{call_id}/block1")
+    def get_block1(call_id: str) -> dict:
+        with SessionLocal() as session:
+            call = _get_call(session, call_id)
+            transcription = session.get(CallTranscription, call_id)
+            if (
+                transcription is None
+                or transcription.status != "ready"
+                or not isinstance(transcription.payload, dict)
+                or call.processing_stage == "manual_transcript"
+            ):
+                raise HTTPException(
+                    status_code=404,
+                    detail="Полная расшифровка Block 1 недоступна.",
+                )
+            return transcription.payload
+
     @app.post("/api/calls", status_code=201)
     def create_call(
-        file: UploadFile | None = File(default=None),
+        file: UploadFile | None = File(default=None),  # noqa: B008
         transcript: str = Form(default=""),
         agent_name: str = Form(default="Не указан"),
         customer_address: str = Form(default=""),
+        transcript_mode: str = Form(default="mixed"),
+        left_role: str = Form(default="unknown"),
     ) -> dict:
+        mode, role = _routing(transcript_mode, left_role)
+        call_id = ""
+        token: str | None = None
+        backend: str | None = None
+        should_queue = False
         with SessionLocal() as session:
             call = _store_upload(file, agent_name, customer_address, transcript)
             session.add(call)
             session.flush()
+            call_id = call.id
             if transcript.strip():
+                # A manual upload+transcript is never enqueued and overrides ASR.
+                mark_manual(session, call.id, mode, role)
                 replace_segments(call.id, parse_transcript(transcript), session)
                 session.flush()
                 analyze_call(call, session)
+                session.commit()
+                session.refresh(call)
+                return _call_json(call, detail=True)
+
+            transcription = ensure_request(session, call.id, mode, role, "awaiting")
+            token = transcription.request_id
+            backend = configured_backend(mode)
+            should_queue = backend is not None
+            if should_queue:
+                transcription.status = "queued"
+                transcription.error = None
+                call.processing_status = "queued"
+                call.processing_stage = (
+                    "block1_asr" if mode == "separate" else "transcription"
+                )
+                call.processing_error = None
+            else:
+                message = _queue_unavailable_message(mode, backend)
+                transcription.error = message
+                call.processing_status = "needs_transcription"
+                call.processing_stage = "awaiting_asr"
+                call.processing_error = message
             session.commit()
-            session.refresh(call)
-            if file is not None:
-                enqueue_transcription(call.id)
-            return _call_json(call, detail=True)
+
+        if (
+            should_queue
+            and token is not None
+            and not enqueue_transcription(call_id, token, mode, role)
+        ):
+            with SessionLocal() as session:
+                if mark_awaiting(
+                    session, call_id, token, _queue_unavailable_message(mode, backend)
+                ):
+                    session.commit()
+                else:
+                    session.rollback()
+
+        with SessionLocal() as session:
+            return _call_json(_get_call(session, call_id), detail=True)
 
     @app.post("/api/calls/batch", status_code=201)
-    def create_calls_batch(files: list[UploadFile] = File(...), agent_name: str = Form(default="Не указан")) -> list[dict]:
+    def create_calls_batch(
+        files: list[UploadFile] = File(...),  # noqa: B008
+        agent_name: str = Form(default="Не указан"),
+        transcript_mode: str = Form(default="mixed"),
+        left_role: str = Form(default="unknown"),
+    ) -> list[dict]:
         if not files or len(files) > 30:
             raise HTTPException(status_code=400, detail="Выберите от 1 до 30 файлов.")
-        output = []
+        mode, role = _routing(transcript_mode, left_role)
+        backend = configured_backend(mode)
+        can_queue = backend is not None
+        call_ids: list[str] = []
+        queue_items: list[tuple[str, str]] = []
         with SessionLocal() as session:
             for file in files:
+                # Each batch file is a separate call; two files are never stereo sides.
                 call = _store_upload(file, agent_name, None, None)
                 session.add(call)
                 session.flush()
-                output.append(_call_json(call))
+                transcription = ensure_request(session, call.id, mode, role, "awaiting")
+                if can_queue:
+                    transcription.status = "queued"
+                    transcription.error = None
+                    call.processing_status = "queued"
+                    call.processing_stage = (
+                        "block1_asr" if mode == "separate" else "transcription"
+                    )
+                    call.processing_error = None
+                    queue_items.append((call.id, transcription.request_id))
+                else:
+                    message = _queue_unavailable_message(mode, backend)
+                    transcription.error = message
+                    call.processing_status = "needs_transcription"
+                    call.processing_stage = "awaiting_asr"
+                    call.processing_error = message
+                call_ids.append(call.id)
             session.commit()
-            for call in session.scalars(select(Call).where(Call.id.in_([item["id"] for item in output]))):
-                enqueue_transcription(call.id)
-            return output
+
+        for call_id, token in queue_items:
+            if not enqueue_transcription(call_id, token, mode, role):
+                with SessionLocal() as session:
+                    if mark_awaiting(
+                        session, call_id, token, _queue_unavailable_message(mode, backend)
+                    ):
+                        session.commit()
+                    else:
+                        session.rollback()
+
+        with SessionLocal() as session:
+            calls = {
+                call.id: call
+                for call in session.scalars(
+                    select(Call).where(Call.id.in_(call_ids))
+                )
+            }
+            return [_call_json(calls[call_id]) for call_id in call_ids if call_id in calls]
 
     @app.put("/api/calls/{call_id}/transcript")
     def update_transcript(call_id: str, payload: TranscriptInput) -> dict:
         with SessionLocal() as session:
             call = _get_call(session, call_id)
+            # Invalidate an in-flight worker before replacing manual segments.
+            mark_manual(session, call.id)
             replace_segments(call.id, parse_transcript(payload.transcript), session)
             call.processing_status = "analysis_ready"
             call.processing_stage = "manual_transcript"

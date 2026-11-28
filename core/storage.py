@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from core.connectors import S3Connector
@@ -39,13 +40,14 @@ class RecordingStorage:
 
     def read(self, audio_key: str) -> bytes:
         if audio_key.startswith("s3://"):
-            bucket_key = audio_key.removeprefix(f"s3://{self._s3.bucket}/") if self._s3 else ""
-            if not self._s3 or not bucket_key:
+            if not self._s3:
                 raise RuntimeError("RustFS is not configured for this recording.")
-            temporary = self.local_root / "download.tmp"
-            self._s3.download_file(bucket_key, temporary)
-            try:
+            prefix = f"s3://{self._s3.bucket}/"
+            if not audio_key.startswith(prefix) or len(audio_key) == len(prefix):
+                raise ValueError("Unexpected recording bucket or empty object key.")
+            # Playback and transcription may read different calls simultaneously.
+            with TemporaryDirectory(dir=self.local_root, prefix="read-") as directory:
+                temporary = Path(directory) / "audio"
+                self._s3.download_file(audio_key[len(prefix):], temporary)
                 return temporary.read_bytes()
-            finally:
-                temporary.unlink(missing_ok=True)
         return Path(audio_key).read_bytes()

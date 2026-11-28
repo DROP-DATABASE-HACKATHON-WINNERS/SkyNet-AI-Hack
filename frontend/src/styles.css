@@ -144,3 +144,29 @@ body {
 .modal-backdrop { position: fixed; z-index: 30; inset: 0; display: grid; place-items: center; padding: 16px; background: #161b1bd1; }.upload-modal { width: min(540px, 100%); padding: 21px; }.modal-title { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; }.modal-title h2 { margin: 5px 0 0; font: 750 20px var(--font-display); }.icon-button { width: 34px; height: 34px; display: grid; place-items: center; color: var(--color-muted); border: 1px solid var(--color-line); border-radius: 7px; background: white; cursor: pointer; }.upload-drop { min-height: 135px; display: grid; justify-items: center; align-content: center; gap: 7px; padding: 15px; color: var(--color-brand-ink); border: 1px dashed #9cb794; border-radius: 10px; background: #f8fbf6; text-align: center; cursor: pointer; }.upload-drop b { font-size: 12px; }.upload-drop span { color: var(--color-muted); font-size: 10px; }.upload-drop input { max-width: 100%; font-size: 10px; }.selected-files { color: var(--color-brand-ink); font-size: 11px; }.form-label { display: grid; gap: 6px; margin-top: 14px; font-size: 11px; font-weight: 700; }.form-label textarea { font-weight: 400; }.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }.upload-help { display: block; margin-top: 10px; }
 @media (max-width: 1120px) { .layout { grid-template-columns: minmax(220px, .75fr) minmax(400px, 1.5fr); }.side-column { grid-column: 2; grid-template-columns: 1fr 1fr; }.queue { grid-row: span 2; } }
 @media (max-width: 760px) { .topbar { padding: 12px 15px; }.topbar-right { font-size: 0; gap: 8px; }.topbar-right .button { font-size: 11px; }.workspace-hero { min-height: 0; padding: 24px 17px; }.hero-stat { min-width: 88px; padding: 9px; }.hero-stat strong { font-size: 22px; }.hero-stat span { font-size: 9px; }.layout { display: flex; flex-direction: column; padding: 12px; }.queue, .review-column, .side-column { position: static; width: 100%; }.call-list { max-height: 250px; }.side-column { display: grid; grid-template-columns: 1fr; }.review-footer { align-items: flex-start; flex-direction: column; }.call-header { align-items: flex-start; flex-direction: column; }.summary .section-title { align-items: flex-start; flex-direction: column; } }
+
+/* Block 1 integration and native, keyboard-accessible upload dialog. */
+.processing-panel { padding: 16px; overflow-wrap: anywhere; }
+.processing-panel .section-title { margin-bottom: 0; flex-wrap: wrap; }
+.block1 { margin: 16px 0; padding: 13px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.block1 .section-title { flex-wrap: wrap; }
+.block1-utterance { padding: 10px 0; border-bottom: 1px solid #edf0ec; }
+.block1 .utterance-meta { flex-wrap: wrap; font-size: 11px; }
+.block1-sentence { margin: 6px 0; }
+.word-seek { display: inline; padding: 2px 1px; border: 0; border-radius: 3px; background: var(--color-brand-soft); color: var(--color-brand-ink); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.word-seek:hover { background: #d2eac8; }
+.word-untimed { color: var(--color-ink); }
+.block1-warnings { padding: 10px; background: var(--color-warning-soft); color: var(--color-warning); border-radius: 7px; }
+.block1-warnings ul { margin: 5px 0 0; padding-left: 20px; list-style: disc; }
+.legacy-title { margin: 15px 0 10px; font-size: 13px; font-weight: 750; }
+.timecode:disabled { color: var(--color-muted); cursor: default; text-decoration: none; }
+.timecode-missing { color: var(--color-muted); font-size: 10px; }
+dialog.modal-backdrop { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; border: 0; background: transparent; overflow-y: auto; }
+dialog.modal-backdrop::backdrop { background: #161b1bd1; }
+.upload-modal { max-height: calc(100dvh - 32px); overflow-y: auto; min-width: 0; margin: auto; }
+.upload-fields { min-width: 0; padding: 0; margin: 0; border: 0; }
+.form-label select { min-width: 0; width: 100%; padding: 9px; border: 1px solid var(--color-line); border-radius: 7px; background: white; color: var(--color-ink); font: 12px var(--font-sans); }
+.upload-fields:disabled { opacity: .7; }
+.call-header > div, .utterance-body { min-width: 0; overflow-wrap: anywhere; }
+.call-row-main small { overflow-wrap: anywhere; }
+@media (max-width: 760px) { .block1 .section-title, .processing-panel .section-title { align-items: flex-start; flex-direction: column; } }

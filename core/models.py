@@ -3,10 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-
 from core.database import Base
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 
 def new_id() -> str:
@@ -46,6 +45,31 @@ class Call(Base):
     messages: Mapped[list[ChatMessage]] = relationship(
         back_populates="call", cascade="all, delete-orphan", order_by="ChatMessage.created_at"
     )
+    transcription: Mapped[CallTranscription | None] = relationship(
+        back_populates="call", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class CallTranscription(Base):
+    """Additive ASR routing/result state kept out of the legacy calls columns."""
+
+    __tablename__ = "call_transcriptions"
+
+    call_id: Mapped[str] = mapped_column(
+        ForeignKey("calls.id", ondelete="CASCADE"), primary_key=True
+    )
+    request_id: Mapped[str] = mapped_column(String(36), default=new_id, index=True)
+    mode: Mapped[str] = mapped_column(String(20), default="mixed")
+    left_role: Mapped[str] = mapped_column(String(20), default="unknown")
+    status: Mapped[str] = mapped_column(String(24), default="awaiting", index=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+    call: Mapped[Call] = relationship(back_populates="transcription")
 
 
 class TranscriptSegment(Base):

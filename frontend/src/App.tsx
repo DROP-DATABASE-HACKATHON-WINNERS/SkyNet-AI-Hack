@@ -8,6 +8,11 @@ type Finding = { id: string; category: string; severity: string; confidence: num
 type Message = { id: string; role: string; content: string }
 type Call = { id: string; agent_name: string; customer_address?: string | null; source_file?: string | null; duration_seconds?: number | null; processing_status: string; processing_stage?: string | null; processing_error?: string | null; review_status: string; priority_score: number; priority_reasons: string[]; summary: string; final_feedback: string; finding_count: number; segments?: Segment[]; findings?: Finding[]; messages?: Message[] }
 type Tariff = { code: string; name: string; speed: string; price_from: number; promo: boolean; promo_terms: string; availability: string }
+type BusinessRole = 'unknown' | 'operator' | 'customer'
+type Block1Word = { text: string; start_ms: number | null; end_ms: number | null; char_start: number | null; char_end: number | null; timing_status: string }
+type Block1Result = { version: string | number; mode: string; duration_ms: number | null; utterances: { speaker_id: string | null; role: BusinessRole; text: string; start_ms: number | null; end_ms: number | null; sentences: { text: string; words: Block1Word[] }[] }[]; warnings: string[] }
+const roleLabel: Record<BusinessRole, string> = { unknown: 'не определена', operator: 'оператор', customer: 'клиент' }
+const hasTime = (ms: number | null | undefined): ms is number => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0
 
 const api = (path: string, init?: RequestInit) => fetch(path.startsWith('/api') || path === '/health' ? path : `/api${path}`, init)
 const timecode = (ms: number) => `${Math.floor(ms / 60000).toString().padStart(2, '0')}:${Math.floor(ms / 1000 % 60).toString().padStart(2, '0')}`
@@ -21,21 +26,79 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
+function Block1Transcript({ callId, hasAudio, onSeek }: { callId: string; hasAudio: boolean; onSeek: (ms: number) => void }) {
+  const [result, setResult] = useState<Block1Result | null>(null)
+  const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'unavailable' | 'error'>('idle')
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function fetchResult() {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setState('loading'); setResult(null); setError('')
+    try {
+      const response = await api(`/calls/${encodeURIComponent(callId)}/block1`, { signal: controller.signal })
+      if (controller.signal.aborted) return
+      if (response.status === 404) { setState('unavailable'); return }
+      if (!response.ok) throw new Error(`Не удалось загрузить Block 1 (${response.status})`)
+      const data: Block1Result = await response.json()
+      if (!Array.isArray(data.utterances) || !Array.isArray(data.warnings)) throw new Error('Некорректный ответ Block 1')
+      if (controller.signal.aborted) return
+      setResult(data); setState('ready')
+    } catch (reason) {
+      if (!controller.signal.aborted) { setError((reason as Error).message); setState('error') }
+    }
+  }
+
+  return <section className="block1" aria-label="Пословный транскрипт Block 1">
+    <div className="section-title"><div><h3>Пословный транскрипт · Block 1</h3><p>Голос — идентификатор участника, а не его бизнес-роль. Для перехода нажмите на слово с таймкодом.</p></div><button className="button button-secondary" disabled={state === 'loading'} onClick={() => void fetchResult()}>{state === 'idle' ? 'Загрузить Block 1' : state === 'loading' ? 'Загружаем…' : 'Обновить Block 1'}</button></div>
+    <div role="status">{state === 'loading' && <p>Загружаем пословный транскрипт…</p>}{state === 'unavailable' && <p>Block 1 пока недоступен. Можно обновить позже; обычная расшифровка ниже остаётся доступной.</p>}{state === 'ready' && <p>Версия: {result?.version} · Режим: {result?.mode}{hasTime(result?.duration_ms) ? ` · Длительность: ${timecode(result.duration_ms)}` : ''}. Реплик: {result?.utterances.length}.</p>}</div>
+    {state === 'error' && <p role="alert">{error}. Повторите загрузку кнопкой выше.</p>}
+    {result && <>
+      {result.warnings.length > 0 && <div className="block1-warnings"><b>Предупреждения</b><ul>{result.warnings.map((warning, index) => <li key={index}>{typeof warning === 'string' ? warning : JSON.stringify(warning)}</li>)}</ul></div>}
+      {!result.utterances.length && <p>Реплик пока нет. Обычная расшифровка ниже остаётся доступной.</p>}
+      <div className="transcript">{result.utterances.map((utterance, index) => <article className="block1-utterance" key={index}>
+        <div className="utterance-meta"><b>Голос: {utterance.speaker_id || 'не определён'}</b><span>Роль: {roleLabel[utterance.role] ?? roleLabel.unknown}</span></div>
+        {utterance.sentences.length ? utterance.sentences.map((sentence, sentenceIndex) => <p className="block1-sentence" key={sentenceIndex}>{sentence.words.length ? sentence.words.map((word, wordIndex) => <span key={wordIndex}>{hasAudio && hasTime(word.start_ms) ? <button type="button" className="word-seek" onClick={() => onSeek(word.start_ms!)} aria-label={`${word.text} — перейти к ${timecode(word.start_ms)}`} title={`Перейти к ${timecode(word.start_ms)}`}>{word.text}</button> : <span className="word-untimed" title={hasTime(word.start_ms) ? 'Аудиозапись недоступна' : 'Таймкод слова отсутствует'}>{word.text}</span>}{' '}</span>) : sentence.text}</p>) : <p>{utterance.text}</p>}
+      </article>)}</div>
+    </>}
+  </section>
+}
+
 export default function App() {
   const [calls, setCalls] = useState<Call[]>([])
   const [selectedId, setSelectedId] = useState('')
-  const [call, setCall] = useState<Call | null>(null)
+  const [callDetail, setCall] = useState<Call | null>(null)
+  const call = callDetail?.id === selectedId ? callDetail : null
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
+  const detailRequest = useRef(0)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState('')
   const [tariffs, setTariffs] = useState<Tariff[]>([])
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [transcript, setTranscript] = useState('')
   const [audioFiles, setAudioFiles] = useState<File[]>([])
+  const [transcriptMode, setTranscriptMode] = useState<'mixed' | 'separate'>('mixed')
+  const [leftRole, setLeftRole] = useState<BusinessRole>('unknown')
   const [busy, setBusy] = useState(false)
   const [chatText, setChatText] = useState('')
   const [address, setAddress] = useState('')
   const [coverage, setCoverage] = useState('')
   const audioRef = useRef<HTMLAudioElement>(null)
+  const uploadDialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    if (!uploadOpen) return
+    const dialog = uploadDialogRef.current
+    const opener = document.activeElement as HTMLElement | null
+    dialog?.showModal()
+    return () => { dialog?.close(); opener?.focus() }
+  }, [uploadOpen])
 
   const refreshQueue = useCallback(async (search = query) => {
     const rows = await json<Call[]>(`/calls?q=${encodeURIComponent(search)}`)
@@ -44,10 +107,19 @@ export default function App() {
   }, [query, selectedId])
 
   const loadCall = useCallback(async (id: string) => {
-    if (!id) return
-    const detail = await json<Call>(`/calls/${id}`)
-    setCall(detail)
-    if (detail.customer_address) setAddress(detail.customer_address)
+    if (!id || id !== selectedIdRef.current) return
+    const sequence = ++detailRequest.current
+    setDetailLoading(true); setDetailError('')
+    try {
+      const detail = await json<Call>(`/calls/${encodeURIComponent(id)}`)
+      if (sequence !== detailRequest.current || id !== selectedIdRef.current) return
+      setCall(detail)
+      setAddress(detail.customer_address ?? '')
+    } catch (error) {
+      if (sequence === detailRequest.current && id === selectedIdRef.current) setDetailError((error as Error).message)
+    } finally {
+      if (sequence === detailRequest.current && id === selectedIdRef.current) setDetailLoading(false)
+    }
   }, [])
 
   useEffect(() => {
@@ -58,7 +130,11 @@ export default function App() {
     }).catch((error: Error) => toast.error(error.message)).finally(() => mounted && setLoading(false))
     return () => { mounted = false }
   }, [])
-  useEffect(() => { if (selectedId) void loadCall(selectedId).catch((e: Error) => toast.error(e.message)) }, [selectedId, loadCall])
+  useEffect(() => {
+    setCall(null); setTranscript(''); setAddress(''); setCoverage(''); setChatText('')
+    if (selectedId) void loadCall(selectedId)
+    return () => { detailRequest.current++ }
+  }, [selectedId, loadCall])
   useEffect(() => {
     const timeout = window.setTimeout(() => void refreshQueue(query).catch(() => undefined), 250)
     return () => window.clearTimeout(timeout)
@@ -67,9 +143,10 @@ export default function App() {
   const findings = call?.findings ?? []
   const transcriptById = useMemo(() => new Map((call?.segments ?? []).map((segment) => [segment.id, segment])), [call])
   const reload = async (id = selectedId) => { await refreshQueue(); if (id) await loadCall(id) }
-  const jumpTo = (segment: Segment) => {
-    if (audioRef.current) { audioRef.current.currentTime = segment.start_ms / 1000; void audioRef.current.play().catch(() => undefined) }
+  const seekTo = (ms: number) => {
+    if (audioRef.current && hasTime(ms)) { audioRef.current.currentTime = ms / 1000; void audioRef.current.play().catch(() => undefined) }
   }
+  const jumpTo = (segment: Segment) => seekTo(segment.start_ms)
 
   async function saveDecision(finding: Finding, decision: 'accepted' | 'edited' | 'rejected') {
     const note = decision === 'rejected' ? window.prompt('Почему снимаем замечание? Это поможет учесть решение в итоговом разборе.', finding.manager_note || '')
@@ -107,19 +184,25 @@ export default function App() {
         const created = await json<Call[]>('/calls/batch', { method: 'POST', body: data }); newest = created[0]?.id ?? ''
       } else {
         const data = new FormData(); if (audioFiles[0]) data.append('file', audioFiles[0]); data.append('transcript', transcript); data.append('agent_name', 'Не указан')
+        if (audioFiles[0]) {
+          data.append('transcript_mode', transcriptMode)
+          if (transcriptMode === 'separate') data.append('left_role', leftRole)
+        }
         const created = await json<Call>('/calls', { method: 'POST', body: data }); newest = created.id
       }
-      setUploadOpen(false); setAudioFiles([]); setTranscript(''); await refreshQueue(); if (newest) setSelectedId(newest)
+      setUploadOpen(false); setAudioFiles([]); setTranscript(''); setTranscriptMode('mixed'); setLeftRole('unknown'); await refreshQueue(); if (newest) setSelectedId(newest)
       toast.success('Звонок добавлен в очередь')
     } catch (error) { toast.error((error as Error).message) } finally { setBusy(false) }
   }
 
   async function saveTranscript() {
     if (!call || !transcript.trim()) return
+    const id = call.id
     setBusy(true)
     try {
       const updated = await json<Call>(`/calls/${call.id}/transcript`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ transcript }) })
-      setCall(updated); await refreshQueue(); toast.success('Расшифровка разобрана')
+      if (selectedIdRef.current === id) { detailRequest.current++; setDetailLoading(false); setDetailError(''); setCall(updated) }
+      await refreshQueue(); toast.success('Расшифровка разобрана')
     } catch (error) { toast.error((error as Error).message) } finally { setBusy(false) }
   }
 
@@ -134,30 +217,46 @@ export default function App() {
     <section className="workspace-hero"><div><span className="eyebrow">Контроль качества · поддержка</span><h1>Разбор разговоров</h1><p>Найдите важный эпизод, проверьте вывод агента и сохраните конкретную обратную связь оператору.</p></div><div className="hero-stat"><strong>{calls.length}</strong><span>звонков в очереди</span></div></section>
 
     <main className="layout">
-      <aside className="queue panel"><div className="panel-heading"><div><h2>Очередь звонков</h2><p>Сначала разговоры с возможными проблемами</p></div><span className="count-pill">{calls.length}</span></div><label className="search"><Search size={16}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Оператор или фраза"/></label>
+      <aside className="queue panel"><div className="panel-heading"><div><h2>Очередь звонков</h2><p>Сначала разговоры с возможными проблемами</p></div><span className="count-pill">{calls.length}</span></div><label className="search"><Search size={16}/><input aria-label="Поиск звонков" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Оператор или фраза"/></label>
         <div className="call-list">{loading ? <p className="empty-state">Загружаем звонки…</p> : calls.map((item) => <button key={item.id} className={`call-row ${selectedId === item.id ? 'selected' : ''}`} onClick={() => setSelectedId(item.id)}><span className={`priority priority-${item.priority_score > 30 ? 'high' : item.priority_score > 0 ? 'medium' : 'low'}`}/><span className="call-row-main"><strong>{item.agent_name}</strong><small>{item.source_file || (item.segments?.length ? 'Расшифровка готова' : 'Запись загружена')}</small><small>{item.priority_reasons?.[0] || 'Нужна проверка руководителя'}</small></span><span className="call-row-meta"><b>{item.finding_count}</b><small>замеч.</small></span></button>)}{!loading && !calls.length && <p className="empty-state">Звонков пока нет. Загрузите запись или начните с текста расшифровки.</p>}</div>
         <div className="queue-note"><CircleHelp size={16}/> Приоритет — подсказка агента, итоговую оценку задаёт руководитель.</div>
       </aside>
 
       <section className="review-column">{call ? <>
         <div className="panel call-header"><div><span className="eyebrow">Разговор · {call.review_status === 'reviewed' ? 'разбор сохранён' : 'ожидает решения'}</span><h2>{call.agent_name}</h2><p>{call.source_file || 'Учебный диалог'}{call.customer_address ? ` · ${call.customer_address}` : ''}</p></div><span className={`status-chip ${call.review_status === 'reviewed' ? 'done' : ''}`}>{call.review_status === 'reviewed' ? 'Готово' : call.processing_status === 'analysis_ready' ? 'Можно разбирать' : 'Ожидает расшифровки'}</span></div>
-        <div className="panel recording"><div className="section-title"><div><h3><AudioLines size={17}/> Запись и транскрипт</h3><p>Нажмите на таймкод, чтобы перейти к эпизоду</p></div></div>{call.source_file ? <audio ref={audioRef} controls preload="none" src={`/api/calls/${call.id}/audio`}/> : <div className="audio-empty"><FileAudio size={18}/> В демо-диалоге нет аудиофайла — можно проверить логику по расшифровке.</div>}
-          {call.segments?.length ? <div className="transcript">{call.segments.map((segment) => <article className="utterance" key={segment.id}><button className="timecode" onClick={() => jumpTo(segment)}>{timecode(segment.start_ms)}</button><div className="utterance-body"><div className="utterance-meta"><b>{speakerLabel[segment.speaker] ?? segment.speaker}</b><span className={`emotion emotion-${segment.emotion}`}>{emotionLabel[segment.emotion] ?? emotionLabel.unknown}</span></div><p className={`utterance-text emotion-text-${segment.emotion}`}>{segment.text}</p></div></article>)}</div> : <div className="transcript-editor"><textarea value={transcript} onChange={(event) => setTranscript(event.target.value)} placeholder={'00:00 Клиент: Здравствуйте, подскажите…\n00:04 Оператор: Добрый день!'} rows={5}/><button className="button button-primary" disabled={busy || !transcript.trim()} onClick={() => void saveTranscript()}><Sparkles size={16}/> Разобрать текст</button><small>Формат: таймкод, роль «Оператор» или «Клиент», реплика. Если нет времени — укажите 00:00.</small></div>}
-          {call.processing_error && <p className="processing-note"><CircleHelp size={15}/>{call.processing_error}</p>}
+        <div className="panel processing-panel"><div className="section-title"><div role="status"><h3>Обработка записи</h3><p>Статус: <b>{call.processing_status}</b> · Этап: <b>{call.processing_stage || 'не указан'}</b></p><p>{detailLoading ? 'Обновляем состояние…' : 'Обновите состояние, чтобы проверить завершение обработки.'}</p></div><button className="button button-secondary" disabled={detailLoading} onClick={() => void loadCall(call.id)}>Обновить состояние</button></div>{call.processing_error && <p className="processing-note" role="status"><CircleHelp size={15}/>{call.processing_error}</p>}{detailError && <p role="alert">{detailError}. Попробуйте обновить ещё раз.</p>}</div>
+        <div className="panel recording"><div className="section-title"><div><h3><AudioLines size={17}/> Запись и транскрипт</h3><p>Нажмите на таймкод, чтобы перейти к эпизоду</p></div></div>{call.source_file ? <audio key={call.id} aria-label="Запись разговора" ref={audioRef} controls preload="none" src={`/api/calls/${call.id}/audio`}/> : <div className="audio-empty"><FileAudio size={18}/> В демо-диалоге нет аудиофайла — можно проверить логику по расшифровке.</div>}
+          <Block1Transcript key={call.id} callId={call.id} hasAudio={Boolean(call.source_file)} onSeek={seekTo}/>
+          <h3 className="legacy-title">Обычная расшифровка</h3>
+          {call.segments?.length ? <div className="transcript">{call.segments.map((segment) => <article className="utterance" key={segment.id}>{hasTime(segment.start_ms) ? <button className="timecode" disabled={!call.source_file} onClick={() => jumpTo(segment)} aria-label={`Перейти к ${timecode(segment.start_ms)}`}>{timecode(segment.start_ms)}</button> : <span className="timecode-missing">Нет времени</span>}<div className="utterance-body"><div className="utterance-meta"><b>{speakerLabel[segment.speaker] ?? segment.speaker}</b><span className={`emotion emotion-${segment.emotion}`}>{emotionLabel[segment.emotion] ?? emotionLabel.unknown}</span></div><p className={`utterance-text emotion-text-${segment.emotion}`}>{segment.text}</p></div></article>)}</div> : <div className="transcript-editor"><textarea aria-label="Ручная расшифровка" value={transcript} onChange={(event) => setTranscript(event.target.value)} placeholder={'00:00 Клиент: Здравствуйте, подскажите…\n00:04 Оператор: Добрый день!'} rows={5}/><button className="button button-primary" disabled={busy || !transcript.trim()} onClick={() => void saveTranscript()}><Sparkles size={16}/> Разобрать текст</button><small>Формат: необязательный таймкод, роль «Оператор» или «Клиент», реплика.</small></div>}
         </div>
         <div className="panel summary"><div className="section-title"><div><h3>Краткая выжимка</h3><p>Черновик по сохранённой расшифровке</p></div><button className="button button-soft" disabled={busy} onClick={() => void askAgent('Перегенерируй выжимку по расшифровке') }><Sparkles size={15}/> Перегенерировать</button></div><p>{call.summary || 'Выжимка появится после загрузки расшифровки.'}</p></div>
         <div className="panel findings"><div className="section-title"><div><h3>Эпизоды для проверки</h3><p>Откройте фрагменты и подтвердите, уточните или снимите замечание</p></div><span className="count-pill">{findings.filter((item) => item.status === 'proposed').length} на проверке</span></div>
           {findings.length ? findings.map((finding) => <article key={finding.id} className={`finding ${finding.status !== 'proposed' ? 'resolved' : ''}`}><div className="finding-heading"><span className={`category category-${finding.category}`}>{finding.category === 'fact' ? 'Факт' : finding.category === 'logic' ? 'Логика' : finding.category === 'timing' ? 'Своевременность' : 'Пропуск'}</span><span className="confidence">уверенность {Math.round(finding.confidence * 100)}%</span>{finding.status !== 'proposed' && <span className="resolved-label">{finding.status === 'rejected' ? 'Снято руководителем' : 'Подтверждено'}</span>}</div><h4>{finding.title}</h4><p>{finding.explanation}</p><div className="evidence">{finding.evidence_ids.map((id) => { const segment = transcriptById.get(id); return segment ? <button key={id} onClick={() => jumpTo(segment)}><span>{timecode(segment.start_ms)}</span> «{segment.text}»</button> : null })}</div><div className="coaching"><b>Что можно сделать в следующем разговоре</b><p>{finding.suggestion}</p></div>{finding.status === 'proposed' && <div className="decision-actions"><button className="button button-primary" onClick={() => void saveDecision(finding, 'accepted')}><Check size={15}/> Подтвердить</button><button className="button button-secondary" onClick={() => void saveDecision(finding, 'edited')}><MessageSquareText size={15}/> Уточнить</button><button className="button button-quiet" onClick={() => void saveDecision(finding, 'rejected')}><X size={15}/> Снять</button></div>}</article>) : <div className="empty-state finding-empty">Нет черновых замечаний. Руководитель может завершить разбор, если считает разговор удачным.</div>}
           {call.final_feedback && <div className="saved-feedback"><b>Итог для оператора</b><p>{call.final_feedback}</p></div>}<div className="review-footer"><span>Сохранённое решение обновит итоговый разбор.</span><button className="button button-primary" onClick={() => void completeReview()}><Check size={16}/> Сохранить разбор</button></div>
         </div>
-      </> : <div className="panel empty-detail">{loading ? 'Загружаем рабочее место…' : 'Выберите звонок в очереди или загрузите новый.'}</div>}</section>
+      </> : <div className="panel empty-detail"><p role="status">{loading || detailLoading ? 'Загружаем рабочее место…' : 'Выберите звонок в очереди или загрузите новый.'}</p>{detailError && <p role="alert">{detailError}</p>}{selectedId && <button className="button button-secondary" disabled={detailLoading} onClick={() => void loadCall(selectedId)}>Обновить состояние</button>}</div>}</section>
 
       <aside className="side-column"><div className="panel assistant"><div className="assistant-title"><span><Sparkles size={16}/></span><div><h3>Помощник разбора</h3><small>Работает по этой расшифровке</small></div></div><div className="chat-messages">{call?.messages?.length ? call.messages.slice(-4).map((message) => <p key={message.id} className={`chat-bubble ${message.role}`}>{message.content}</p>) : <p className="chat-hint">Спросите про спорный эпизод или попросите обновить выжимку.</p>}</div><form className="chat-form" onSubmit={(event) => { event.preventDefault(); void askAgent() }}><input value={chatText} onChange={(event) => setChatText(event.target.value)} placeholder="Напишите вопрос…"/><button aria-label="Отправить" disabled={busy || !call}><Send size={16}/></button></form><button className="quick-action" disabled={busy || !call} onClick={() => void askAgent('Перегенерируй выжимку')}>Перегенерировать выжимку <ChevronDown size={14}/></button><small className="demo-label">Черновой помощник прототипа</small></div>
         <div className="panel tariff-panel"><div className="section-title"><div><h3>Тарифы из задания</h3><p>Акционные условия требуют проверки по адресу</p></div></div><form className="address-form" onSubmit={(event) => void checkAddress(event)}><input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Адрес подключения"/><button className="button button-secondary" disabled={!address.trim()}>Проверить</button></form>{coverage && <p className="coverage-result">{coverage}</p>}<div className="tariff-list">{tariffs.map((tariff) => <div className="tariff-row" key={tariff.code}><span><b>{tariff.name}</b><small>{tariff.speed}{tariff.promo ? ' · акция' : ''}</small></span><strong>{tariff.promo ? '' : 'от '}{tariff.price_from} ₽<small>/мес.</small></strong></div>)}</div><p className="tariff-disclaimer">Наличие в демо-справочнике не настроено: по неизвестному адресу система не утверждает, что тариф доступен.</p></div>
       </aside>
     </main>
 
-    {uploadOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setUploadOpen(false) }}><form className="upload-modal panel" onSubmit={(event) => void upload(event)}><div className="modal-title"><div><span className="eyebrow">Новый разговор</span><h2>Добавить звонки</h2></div><button type="button" className="icon-button" onClick={() => setUploadOpen(false)} aria-label="Закрыть"><X size={19}/></button></div><label className="upload-drop"><Upload size={20}/><b>Выберите аудиофайлы</b><span>MP3, WAV, M4A, OGG или WEBM · до 100 МБ на запись</span><input type="file" accept="audio/*,.mp3" multiple onChange={(event) => setAudioFiles(Array.from(event.target.files ?? []))}/></label>{audioFiles.length > 0 && <p className="selected-files">Выбрано файлов: {audioFiles.length}</p>}{audioFiles.length <= 1 && <label className="form-label">Или вставьте учебный диалог<textarea value={transcript} onChange={(event) => setTranscript(event.target.value)} rows={5} placeholder={'00:00 Клиент: А после акции столько же?\n00:04 Оператор: Сейчас уточню условия…'}/></label>}<div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setUploadOpen(false)}>Отмена</button><button className="button button-primary" disabled={busy || (!audioFiles.length && !transcript.trim())}>{busy ? 'Добавляем…' : 'Добавить в очередь'}</button></div><small className="upload-help">После загрузки без ASR настройки запись останется в очереди, а транскрипт можно внести вручную.</small></form></div>}
+    {uploadOpen && <dialog ref={uploadDialogRef} className="modal-backdrop" aria-labelledby="upload-title" onCancel={(event) => { event.preventDefault(); if (!busy) setUploadOpen(false) }} onClick={(event) => { if (!busy && event.target === event.currentTarget) setUploadOpen(false) }}><form className="upload-modal panel" aria-busy={busy} onSubmit={(event) => void upload(event)}><div className="modal-title"><div><span className="eyebrow">Новый разговор</span><h2 id="upload-title">Добавить звонки</h2></div><button type="button" disabled={busy} className="icon-button" onClick={() => setUploadOpen(false)} aria-label="Закрыть"><X size={19}/></button></div>
+      <fieldset className="upload-fields" disabled={busy}>
+        <label className="upload-drop"><Upload size={20}/><b>Выберите аудиофайлы</b><span>MP3, WAV, M4A, OGG или WEBM · до 100 МБ на запись</span><input type="file" aria-label="Аудиофайлы звонков" accept="audio/*,.mp3" multiple onChange={(event) => { setAudioFiles(Array.from(event.target.files ?? [])); setTranscriptMode('mixed'); setLeftRole('unknown') }}/></label>
+        {audioFiles.length > 0 && <p className="selected-files" role="status">Выбрано файлов: {audioFiles.length}</p>}
+        {audioFiles.length === 1 && <>
+          <label className="form-label">Режим записи<select value={transcriptMode} aria-describedby="recording-mode-help" onChange={(event) => { setTranscriptMode(event.target.value as 'mixed' | 'separate'); setLeftRole('unknown') }}><option value="mixed">mixed — смешанная запись (по умолчанию)</option><option value="separate">separate — стороны записаны независимо</option></select></label>
+          <p id="recording-mode-help" className="upload-help">mixed — общий звук, включая стерео с одинаковым звуком в обоих каналах. separate — один стереофайл, в котором левая и правая стороны разговора записаны независимо. Это не два файла.</p>
+          {transcriptMode === 'separate' && <label className="form-label">Бизнес-роль левого канала (необязательно)<select value={leftRole} onChange={(event) => setLeftRole(event.target.value as BusinessRole)}><option value="unknown">Неизвестна</option><option value="operator">Оператор</option><option value="customer">Клиент</option></select></label>}
+        </>}
+        {audioFiles.length > 1 && <p className="upload-help" role="status">Каждый файл — отдельный звонок, а не сторона одного разговора. Пакетная загрузка использует mixed по умолчанию; выбор режима и роли канала для неё недоступен.</p>}
+        {audioFiles.length <= 1 && <label className="form-label">Или вставьте учебный диалог<textarea value={transcript} onChange={(event) => setTranscript(event.target.value)} rows={5} placeholder={'00:00 Клиент: А после акции столько же?\n00:04 Оператор: Сейчас уточню условия…'}/></label>}
+        <div className="modal-actions"><button type="button" className="button button-quiet" onClick={() => setUploadOpen(false)}>Отмена</button><button className="button button-primary" disabled={!audioFiles.length && !transcript.trim()}>{busy ? 'Добавляем…' : 'Добавить в очередь'}</button></div>
+      </fieldset>
+      <small className="upload-help" role="status">{busy ? 'Загружаем звонки. Дождитесь результата.' : 'После загрузки без ASR настройки запись останется в очереди, а транскрипт можно внести вручную.'}</small>
+    </form></dialog>}
     <Toaster position="bottom-right" richColors/>
   </div>
 }
