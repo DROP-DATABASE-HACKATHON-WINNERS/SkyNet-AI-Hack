@@ -1,95 +1,34 @@
-# TemplateUniversal
+# SkyNet QA
 
-Стартовый шаблон хакатонного сервиса. Приложение FastAPI слушает порт `8000` и обслуживает React SPA. Telegram-бот и загрузка артефакта из RustFS включаются переменными окружения.
-
-## Локальный запуск
-
-Для отдельного запуска **блока 3 (анализ диалога)** см. [инструкцию CLI](BLOCK3_RUN.md), [архитектуру](SKYNET_ARCHITECTURE.md#3-анализ-диалога) и [результаты двух сквозных прогонов GLM](BLOCK3_EVAL.md). Команды FastAPI ниже запускают шаблон приложения, а не этот эксперимент.
-
-Из корня репозитория создайте виртуальное окружение Python 3.11 и активируйте его. Скопируйте `.env.example` в `.env`. Пустых значений из примера достаточно для запуска базового API и интерфейса.
-
-```sh
-python -m venv .venv
-# Windows PowerShell: .\.venv\Scripts\Activate.ps1
-# Linux: source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m uvicorn api.main:app --env-file .env --host 0.0.0.0 --port 8000
-```
-
-Во втором терминале запустите Vite с Node.js 20.19+ или 22.12+ и откройте адрес из его вывода. Vite проксирует `/health` и `/api` на локальный FastAPI.
-
-```sh
-cd frontend
-npm ci
-npm run dev
-```
-
-Для запуска приложения, PostgreSQL, миграций и обновления тарифов выполните из корня репозитория:
+Из корня проекта запустите:
 
 ```sh
 docker compose up --build -d
 ```
 
-Интерфейс доступен на `http://127.0.0.1:8000`. [Контракт БД и настройки Compose](api/db/README.md).
+Откройте [рабочее место руководителя](http://127.0.0.1:8000). Загрузите запись или вставьте расшифровку с ролями. Для первого распознавания worker скачивает веса faster-whisper; для первого наполнения каталога нужен доступ к skynet.ru. Результаты и модели сохраняются в томах Docker.
 
-### Обновление тарифов SkyNet
+## Маршрут звонка
 
-Контейнер `side_processes` запускает `core/processes/skynet_data_update.py` после миграций. Первый сбор выполняется сразу, следующие — раз в 6 часов. При сбое повтор происходит через 5 минут. Интервалы задаются через `SKYNET_UPDATE_INTERVAL_SECONDS` и `SKYNET_UPDATE_RETRY_SECONDS`.
+1. FastAPI сохраняет запись в общем томе или настроенном RustFS и ставит её ID в Redis. Готовая расшифровка сразу поступает на анализ.
+2. Worker распознаёт речь, сохраняет сегменты и таймкоды слов. Для раздельного стерео задайте ASR_STEREO_ROLES=operator,client только при подтверждённом порядке каналов. На смешанной записи роль остаётся неизвестной.
+3. Без ключей работают локальные правила. С параметрами провайдера внутренний сервис analysis запускает модели эмоций и блок 3. Анализ закрепляет снимок тарифов, передаёт реплики аналитикам, возвращает замечания с привязкой к тексту. Полный отчёт доступен в карточке звонка через API.
+4. Руководитель сверяет замечания с аудио, принимает, исправляет или снимает их и сохраняет обратную связь. Сводка, помощник и итоговое сообщение используют существующую локальную логику.
+
+## Настройка моделей
+
+Скопируйте .env.example в .env для настройки интеграций. Для блока 3 задайте BLOCK3_GPT_URL, BLOCK3_GPT_MODEL и BLOCK3_GPT_KEY. Адрес должен вести на совместимый chat/completions endpoint. Версию и текст политики задают BLOCK3_POLICY_VERSION и BLOCK3_POLICY_PROMPT. Внешний справочник правил подключается через BLOCK3_POLICY_URL. Для существующей базы укажите действующий пароль роли в TARIFF_READER_PASSWORD. При первом запуске на новой базе приложение задаёт пароль этой роли. Тарифный инструмент читает опубликованный снимок под ролью skynet_tariff_reader и может проверить явно сформулированную базовую месячную цену при известных тарифе, регионе и дате. Недостаток данных даёт unknown.
+
+Для текстовых эмоций задайте EMOTION_TEXT_URL, EMOTION_TEXT_MODEL и EMOTION_TEXT_KEY. Для акустической модели включите INSTALL_HUBERT=1 при сборке и укажите EMOTION_AUDIO_MODEL (модель DUSHA из BLOCK2_RUN). Передача звонков внешнему провайдеру включается настройкой соответствующей модели.
+
+## Сервисы и диагностика
 
 ```sh
-docker compose logs --tail=50 side_processes
+docker compose ps -a
+docker compose logs --tail=50 app audio_worker analysis side_processes
 docker compose exec side_processes python -m core.processes.skynet_data_update --once
 ```
 
-Подробный состав фактов и границы проверки описаны в [контракте каталога](api/db/README.md#дополнительный-каталог-skynet-v008).
+db хранит данные, migrate однократно применяет SQL Flyway. side_processes обновляет публичный каталог SkyNet. app обслуживает UI и API, redis хранит очередь, audio_worker занимается распознаванием, analysis обслуживает запросы моделей. Адреса без подтверждённого покрытия отображаются как неизвестные.
 
-### Физическая модель БД
-
-PostgreSQL хранит версии транскриптов, пословные таймкоды, результаты анализа, решения ревью и версии писем. Записи MP3 хранятся в RustFS S3. [Описание физической модели и ERD](api/db/README.md#физическая-модель-предметной-области).
-
-### Компоненты SkyNet Demo
-
-Импортируйте компоненты из `frontend/src/components/ui/index.ts`. `Masthead`, `Hero` и `Container` задают каркас экрана. Для содержимого доступны `Card`, `Button`, поля ввода, `FileDropzone`, `Tabs`, `DataTable`, `MetricCard`, `EmptyState`, `CodeBlock`, `Modal` и `Drawer`. Примеры их использования есть в `frontend/src/App.tsx` и `frontend/src/StudioPanels.tsx`.
-
-```tsx
-import { Button, Card, CardContent, CardHeader, CardTitle, Container } from './components/ui'
-
-<Container className="py-6">
-  <Card>
-    <CardHeader>
-      <CardTitle>Проверка ответа</CardTitle>
-    </CardHeader>
-    <CardContent>
-      <Button onClick={runCheck}>Запустить проверку</Button>
-    </CardContent>
-  </Card>
-</Container>
-```
-
-Общие цвета, шрифты и тени заданы в `frontend/src/styles.css`. Для действий на графитовом фоне у `Button` и `Badge` есть вариант `on-dark`.
-
-## Деплой в Dokploy на Ubuntu 24.04
-
-1. В проекте **Hackathons** создайте **Application**, подключите Git-репозиторий и выберите ветку хакатона.
-2. Выберите **Build Type → Dockerfile**, укажите `Dockerfile` в корне репозитория и корневой build context `.`. Оставьте стандартную команду запуска образа.
-3. В **Environment** задайте `APP_ENV=production`. Для Web/API оставьте `TELEGRAM_BOT_TOKEN` пустым. При использовании RustFS и уведомлений перенесите нужные значения из таблицы ниже. Ключи храните в Dokploy.
-4. Если нужен Telegram-бот, задайте токен и в **Advanced → Cluster Settings** установите **Replicas** в `1`. Добавьте сеть `bridge` в настройках сети приложения в Cluster Settings на командном VPS и сохраните `dokploy-network` для Traefik. Убедитесь, что для `bridge` включён IPv6 и у VPS есть IPv6-маршрут наружу. Название или доступность сетевого раздела зависят от версии Dokploy. Сверьте текущую конфигурацию VPS, если интерфейс не позволяет выбрать `bridge` для Swarm-сервиса. [Сети Dokploy](https://docs.dokploy.com/docs/core/networks) · [IPv6 в Docker](https://docs.docker.com/engine/daemon/ipv6)
-5. Направьте DNS-запись `<slug>.ddbaseai.ru` на VPS. В **Domains** добавьте хост `<slug>.ddbaseai.ru`, задайте **Container Port** `8000` и включите HTTPS с Let's Encrypt. [Настройки доменов Dokploy](https://docs.dokploy.com/docs/core/domains)
-6. Нажмите **Deploy**. Проверьте логи и откройте `https://<slug>.ddbaseai.ru/health`. Затем откройте главную страницу и отправьте тестовый запрос. При включённом боте дополнительно проверьте `/start` в Telegram.
-
-## Переменные окружения
-
-| Переменная | Назначение |
-| --- | --- |
-| `APP_ENV` | Метка среды. В примере `development`, в Dokploy задайте `production`. |
-| `TELEGRAM_BOT_TOKEN` | Токен для polling. Пустое значение отключает бота. |
-| `S3_ENDPOINT` | URL S3 API RustFS со схемой. |
-| `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Ключи доступа к RustFS. |
-| `S3_BUCKET` | Имя бакета, например `team-datasets`. |
-| `S3_ARTIFACT_KEY` | Ключ объекта внутри бакета, например `my-slug/models/model.onnx`. Пустое значение отключает загрузку при старте. |
-| `S3_ARTIFACT_PATH` | Локальный путь, по умолчанию `artifacts/model`. Для повторного использования файла после пересоздания контейнера подключите том с правом записи для UID `10001`. |
-| `NOTIFY_URL` | В командной среде используйте `https://notify.ddbaseai.ru/api/event`, как в `.env.example`. Без настройки клиент использует базовый URL `https://ddbaseai.ru` и добавляет `/api/event`. |
-| `NOTIFY_API_KEY` | Bearer-ключ для отправки событий. |
-
-См. [контракт API](docs/API_CONTRACT.md) и [архитектуру](docs/ARCHITECTURE.md).
-
+[Контракт API](docs/API_CONTRACT.md) · [Архитектура](docs/ARCHITECTURE.md) · [Модель PostgreSQL](api/db/README.md) · [Контракт агентов](BLOCK3_RUN.md)
