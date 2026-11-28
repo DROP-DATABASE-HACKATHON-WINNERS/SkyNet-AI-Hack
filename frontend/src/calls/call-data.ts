@@ -6,7 +6,7 @@ export type Utterance = {
   end: number
   speaker: Speaker
   text: string
-  emotion: Emotion
+  emotion?: Emotion
   issue?: string
 }
 
@@ -32,6 +32,10 @@ export type CallRecord = {
   duration: number
   converted?: boolean
   demo?: boolean
+  transcript?: Utterance[] | null
+  operatorId?: string | null
+  operatorName?: string | null
+  priorityScore?: number | null
   analysis: AnalysisState
 }
 
@@ -70,6 +74,7 @@ export async function analyzeCall(_audio: Blob, _settings: AiSettings): Promise<
 
 export async function askAboutCall(call: CallRecord, question: string, _settings: AiSettings) {
   if (call.analysis.status !== 'ready') {
+    if (call.transcript?.length) return 'Подключите LLM в технических настройках, чтобы задать вопрос по записи.'
     return 'Для ответа по этой записи нужна расшифровка. Сейчас можно попробовать чат на демонстрационном звонке.'
   }
 

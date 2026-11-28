@@ -216,7 +216,7 @@ def api_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Simpl
     monkeypatch.setattr(core_database, "engine", engine)
     monkeypatch.setattr(core_database, "SessionLocal", session_factory)
 
-    api_main = importlib.import_module("api.main")
+    api_main = importlib.import_module("api.workspace")
     worker = importlib.import_module("pipelines.worker")
     for module in (api_main, worker):
         for name, value in vars(module).items():

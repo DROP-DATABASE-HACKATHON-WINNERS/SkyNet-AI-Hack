@@ -13,12 +13,13 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return response.json()
 }
 
-export function getRecordingsAccess() {
-  return request<RecordingsAccess>('/access')
-}
+let openingWorkspace: Promise<RecordingsAccess> | undefined
 
-export function unlockRecordings(code: string) {
-  return request<RecordingsAccess>('/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
+export function openRecordingsWorkspace() {
+  if (!openingWorkspace) {
+    openingWorkspace = request<RecordingsAccess>('/workspace', { method: 'POST' }).finally(() => { openingWorkspace = undefined })
+  }
+  return openingWorkspace
 }
 
 export function listRecordings(cursor?: string) {

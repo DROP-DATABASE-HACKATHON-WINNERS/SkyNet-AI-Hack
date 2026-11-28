@@ -371,3 +371,40 @@ Backend проверяет полноту атомарного результа�
 | `call_qa.active_learned_rule`   | Представление     | Возвращает действующие правила для поиска и передачи в LLM. Заменённые правила исключаются из выдачи.                                                |
 | `call_qa.flyway_schema_history` | Служебная таблица | Flyway ведёт журнал применения миграций и сверяет сохранённые контрольные суммы при следующих запусках.                                              |
 | `tariff_tool.tariff_fact` | Представление | Отдаёт тарифному tool факты и метаданные снимка через отдельную схему с правами только на чтение. |
+
+## Дополнительный каталог SkyNet (V008)
+
+Каждая строка принадлежит снимку knowledge_snapshot и содержит source_url и observed_at. Внешние ключи между таблицами включают snapshot_id. Пользователь skynet_tariff_reader читает одноимённые представления схемы tariff_tool.
+
+| Таблица в call_qa | Назначение |
+|---|---|
+| catalog_offer | Тариф в регионе. |
+| address_availability | Доступность тарифа для конкретного дома. |
+| equipment | Модель оборудования. |
+| equipment_offer | Цена и способ получения модели по тарифу. |
+| tv_package | ТВ-пакет. |
+| tariff_tv_package | Пакет и месячная доплата по тарифу. |
+| tv_package_channel | Канал в составе пакета. |
+
+```mermaid
+erDiagram
+    knowledge_snapshot ||--o{ catalog_offer : contains
+    catalog_offer ||--o{ address_availability : contains
+    knowledge_snapshot ||--o{ equipment : contains
+    catalog_offer ||--o{ equipment_offer : contains
+    equipment ||--o{ equipment_offer : contains
+    knowledge_snapshot ||--o{ tv_package : contains
+    catalog_offer ||--o{ tariff_tv_package : contains
+    tv_package ||--o{ tariff_tv_package : contains
+    tv_package ||--o{ tv_package_channel : contains
+```
+
+Используйте те же region и tariff_code, что и в tariff_fact. house_key идентифицирует дом с учётом корпуса и строения. Отсутствие строки означает неизвестную доступность. При адресном ограничении tool должен проверить дом до вывода о возможности подключения. Храните только публичные адресные условия.
+
+Для оборудования purchase означает разовую цену, monthly_rental — месячную, included — включение без доплаты. Для ТВ ноль означает отсутствие доплаты, NULL — неизвестную цену. Время наблюдения само по себе не подтверждает применимость на дату звонка.
+
+Сервис side_processes сравнивает тарифные факты и семь таблиц каталога и публикует изменения одной транзакцией. Он собирает квартирные тарифы Санкт-Петербурга, карточки оборудования и дополнительных ТВ-пакетов на страницах тарифов, а также списки каналов. Состав «Цифрового ТВ» привязан к конкретному тарифу. Стоимость пакета без явной цены остаётся NULL. Публичных результатов проверки отдельных домов в карточках нет: импортёр переносит существующие адресные записи с их исходным временем наблюдения. Для сохранения фактической ошибки по-прежнему нужен датированный факт через tariff_tool.lookup и finding_evidence.
+
+## Рабочее место руководителя (V009)
+
+В public.calls, transcript_segments, findings и chat_messages хранится рабочее состояние API с UUID из ветки транскрибатора. calls.model_report содержит JSON отчёта блока 3, transcript_segments.words — текст и времена слов ASR, audio_vote — акустическую оценку до объединения с текстом. Таблицы public.tariff_offers и coverage_entries сохранены для совместимости демо. В Compose источником тарифов служит tariff_tool.

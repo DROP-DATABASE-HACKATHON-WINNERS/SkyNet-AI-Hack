@@ -1,14 +1,37 @@
 from __future__ import annotations
 
+import logging
+import os
 import re
 from collections.abc import Sequence
 
+import httpx
+
 from core.models import Call, Finding, TariffOffer, TranscriptSegment
+
+logger = logging.getLogger(__name__)
 
 QUESTION_WORDS = ("сколько", "какая цена", "после акции", "адрес", "когда", "можно ли", "есть ли")
 AFFIRMATIVE = ("да", "верно", "правильно", "всё верно", "все верно", "именно так")
 REPEAT_SIGNALS = ("я пока хотел", "я спрашивал", "а вопрос", "вы не ответили", "так сколько", "я хотел узнать")
 
+
+def analyze_for_editor(call, session):
+    """Keep an uploaded transcript available when a configured model is offline."""
+    manual = call.processing_stage == "manual_transcript"
+    try:
+        with session.begin_nested():
+            findings = analyze_call(call, session)
+    except (httpx.HTTPError, ValueError) as error:
+        logger.warning("Analysis failed for call %s (%s)", call.id, type(error).__name__)
+        call.processing_status = "failed"
+        call.processing_stage = "manual_transcript" if manual else "analysis"
+        call.processing_error = "Анализ не завершён. Проверьте каталог и настройки моделей, затем повторите анализ."
+        return []
+    call.processing_status = "analysis_ready"
+    call.processing_stage = "manual_transcript" if manual else "analyzed"
+    call.processing_error = None
+    return findings
 
 def _contains_address(text: str) -> bool:
     return bool(re.search(r"\b(дом|улиц|проспект|переул|ленин|лесн|адрес)\b", text.casefold()))
@@ -83,7 +106,7 @@ def analyze_call(call: Call, session) -> list[Finding]:
 
     # Price claims are only evaluated when an address eligibility source exists.
     quoted_prices = {int(value) for value in re.findall(r"(?:^|\D)(\d{3,5})\s*(?:₽|руб)", " ".join(s.text for s in segments), re.I)}
-    if quoted_prices and call.customer_address:
+    if quoted_prices and call.customer_address and not os.getenv("SKYNET_PRODUCT_DB"):
         offers = session.query(TariffOffer).filter_by(is_active=True).all()
         known_prices = {offer.price_from for offer in offers}
         if not any(price in known_prices for price in quoted_prices):
@@ -97,6 +120,12 @@ def analyze_call(call: Call, session) -> list[Finding]:
                 question_status="unknown",
             ))
 
+    from core.product_analysis import run_models
+    model_findings = run_models(call, session)
+    if model_findings is None:
+        call.model_report = None
+    if model_findings is not None:
+        findings = model_findings
     for finding in findings:
         session.add(finding)
     call.summary = build_summary(segments)

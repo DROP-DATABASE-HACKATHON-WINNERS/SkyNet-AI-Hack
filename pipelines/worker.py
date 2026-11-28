@@ -8,8 +8,11 @@ import wave
 from pathlib import Path
 from typing import Any
 
+from core.analysis import analyze_for_editor
 from core.database import SessionLocal, init_database
 from core.models import Call, CallTranscription, new_id, utc_now
+from core.mono_roles import mono_turns
+from core.product_analysis import label
 from core.queueing import QUEUE_NAME, processing_lease_seconds
 from core.storage import RecordingStorage
 from core.transcription_store import (
@@ -24,6 +27,7 @@ from core.transcription_store import (
     mark_processing_awaiting,
     stored_routing,
 )
+from experiments.block2.core import audio_vote, fuse
 from redis import Redis
 from rq import Queue
 from rq.worker import SimpleWorker, Worker
@@ -72,17 +76,18 @@ def transcribe_call(call_id: str, request_id: str | None = None) -> None:
 
             if block1_dir:
                 payload = json_safe_payload(_run_block1(source, mode, left_role))
-                _commit_block1(call_id, token, payload)
+                saved = _commit_block1(call_id, token, payload)
             else:
                 rows, duration_seconds = _legacy_transcribe(source, asr_model)
-                _commit_legacy(
+                saved = _commit_legacy(
                     call_id,
                     token,
                     rows,
                     duration_seconds,
-                    "Транскрипция готова. Роли говорящих и эмоции не распознаны; "
-                    "проверьте и разметьте вручную.",
+                    "Черновая транскрипция готова. Проверьте роли говорящих и эмоциональные оценки.",
                 )
+        if saved and os.getenv("SKYNET_PRODUCT_DB"):
+            _analyze_saved_transcription(call_id, token)
     except Exception as error:  # noqa: BLE001 - worker boundary reports failures
         _mark_failed(call_id, token, _safe_failure(error))
 
@@ -225,43 +230,62 @@ def _run_block1(source: Path, mode: str, left_role: str) -> dict[str, Any]:
     return result
 
 
-def _legacy_transcribe(
-    source: Path, model_size: str
-) -> tuple[list[dict[str, Any]], float | None]:
-    from core.block1 import _decode, _write_tracks
+def _legacy_transcribe(source: Path, model_size: str) -> tuple[list[dict[str, Any]], float | None]:
+    import av
     from faster_whisper import WhisperModel
+    from faster_whisper.audio import decode_audio
 
-    pcm, channels, duration_ms = _decode(source, "mixed")
-    with tempfile.TemporaryDirectory(prefix="skynet-legacy-") as directory:
-        paths = _write_tracks(pcm, channels, "mixed", Path(directory))
-        if len(paths) != 1:
-            raise AsrWorkerError("Legacy ASR ожидал один mono-трек.")
-        model = WhisperModel(
-            model_size,
-            device=os.getenv("ASR_DEVICE", "cpu"),
-            compute_type=os.getenv("ASR_COMPUTE_TYPE", "int8"),
-        )
-        segments, _info = model.transcribe(
-            str(paths[0]),
-            language=os.getenv("ASR_LANGUAGE", "ru"),
-            word_timestamps=True,
-            vad_filter=True,
-        )
-        transcript = list(segments)
+    with av.open(str(source)) as container:
+        channels = container.streams.audio[0].codec_context.channels
+    split = channels == 2 and os.getenv("ASR_STEREO_ROLES") == "operator,client"
+    decoded = decode_audio(str(source), split_stereo=split)
+    tracks = zip(("operator", "client"), decoded) if split else [("unknown", decoded)]
+    model = WhisperModel(model_size, device=os.getenv("ASR_DEVICE", "cpu"),
+                         compute_type=os.getenv("ASR_COMPUTE_TYPE", "int8"),
+                         cpu_threads=int(os.getenv("ASR_CPU_THREADS", "2")))
+    classifier = None
+    if split and os.getenv("EMOTION_AUDIO_MODEL"):
+        from transformers import pipeline
+
+        classifier = pipeline("audio-classification", model=os.environ["EMOTION_AUDIO_MODEL"])
+    duration = 0.0
     rows: list[dict[str, Any]] = []
-    for segment in transcript:
-        rows.append(
-            {
-                "start_ms": round(segment.start * 1000),
-                "end_ms": round(segment.end * 1000),
-                "speaker": "unknown",
-                "text": segment.text.strip(),
-                "emotion": "unknown",
-                "emotion_confidence": None,
-                "asr_confidence": max(0.0, min(1.0, 1.0 + float(segment.avg_logprob))),
-            }
-        )
-    return rows, float(duration_ms) / 1000.0
+    for speaker, samples in tracks:
+        segments, info = model.transcribe(samples, language=os.getenv("ASR_LANGUAGE", "ru"),
+                                          word_timestamps=True, vad_filter=True)
+        duration = max(duration, info.duration)
+        for segment in segments:
+            for part, role in mono_turns(segment) if channels == 1 else [(segment, speaker)]:
+                vote = None
+                if classifier:
+                    clip = samples[round(part.start * 16000):round(part.end * 16000)]
+                    if len(clip):
+                        scores = classifier({"array": clip, "sampling_rate": 16000}, top_k=None)
+                        vote = audio_vote({item["label"]: item["score"] for item in scores})
+                text = part.text.strip()
+                if not text:
+                    continue
+                rows.append({"start_ms": round(part.start * 1000), "end_ms": round(part.end * 1000),
+                             "speaker": role, "text": text, "emotion": label(fuse(None, vote)),
+                             "audio_vote": vote,
+                             "words": [{"text": word.word.strip(), "start_ms": round(word.start * 1000),
+                                        "end_ms": max(round(word.start * 1000) + 1, round(word.end * 1000))}
+                                       for word in part.words or [] if word.word.strip()],
+                             "asr_confidence": max(0.0, min(1.0, 1.0 + float(part.avg_logprob)))})
+    if not rows:
+        raise AsrWorkerError("В записи не обнаружена речь.")
+    return rows, duration
+
+
+def _analyze_saved_transcription(call_id: str, token: str) -> None:
+    with SessionLocal() as session:
+        call = session.get(Call, call_id, with_for_update=True)
+        if call is None or call.processing_stage not in {"block1_ready", "awaiting_speaker_and_emotion_models"}:
+            return
+        if call.transcription is None or call.transcription.request_id != token:
+            return
+        analyze_for_editor(call, session)
+        session.commit()
 
 
 def _commit_block1(call_id: str, token: str, payload: dict[str, Any]) -> bool:

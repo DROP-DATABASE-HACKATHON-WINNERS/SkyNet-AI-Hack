@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from core.models import TranscriptSegment
+from core.models import Call, TranscriptSegment
 
 LINE_PATTERN = re.compile(
     r"^\s*(?:(\d{1,2}:\d{2}(?::\d{2})?)\s+)?([^:]{1,40}):\s*(.+?)\s*$"
@@ -58,3 +58,5 @@ def replace_segments(call_id: str, rows: list[dict[str, object]], session) -> No
     session.query(TranscriptSegment).filter_by(call_id=call_id).delete()
     for row in rows:
         session.add(TranscriptSegment(call_id=call_id, **row))
+    session.flush()
+    session.expire(session.get(Call, call_id), ["segments"])

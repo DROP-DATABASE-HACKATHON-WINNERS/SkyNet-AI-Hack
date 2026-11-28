@@ -44,7 +44,8 @@ call.conditions. Add new condition keys only with supporting word/source referen
 in source. Never override an existing caller condition: both value AND source must
 match exactly, even if you believe you could provide a better reference.
 Do not return decisions, requests, checks or invented evidence. The code calls
-tools with the full call/quote; you neither select URLs nor invoke tools yourself.
+verification tools with the full call/quote. Never select URLs. If a catalogue read function
+is supplied, you may use it for source data before returning candidates.
 All IDs are globally unique across roles and rounds. On revision use NEW IDs even
 for corrected versions; old candidates remain and the reviewer explicitly dismisses
 obsolete versions. Use the unique prefix below followed by a counter.
