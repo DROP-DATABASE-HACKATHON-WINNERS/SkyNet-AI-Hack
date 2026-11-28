@@ -20,6 +20,11 @@ from core.connectors import S3Connector
 
 router = APIRouter(prefix="/api/calls", tags=["recordings"])
 PREFIX = "skynet-ai-hack/raw/recordings/"
+PUBLIC_RECORDING_IDS = (
+    "8204127682709-195f59a7f3c483066f6d370be547c044",
+    "8204127691386-adbcdf5c968f259767d176293d3e895f",
+    "8204127685149-cb9e61f397b775a269f08b70fb770986",
+)
 MAX_BYTES = 30 * 1024**2
 SESSION_SECONDS = 12 * 60 * 60
 COOKIE = "skynet_recordings"
@@ -32,10 +37,18 @@ class AccessRequest(BaseModel):
     code: str = Field(min_length=1, max_length=512)
 
 
+def storage_configured() -> bool:
+    required = ("S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_BUCKET")
+    return all(os.getenv(name, "").strip() for name in required)
+
+
+def public_recordings_available() -> bool:
+    return storage_configured() and os.getenv("S3_BUCKET", "").strip() == "team-datasets"
+
+
 def access_secret() -> str:
     secret = os.getenv("RECORDINGS_ACCESS_TOKEN", "").strip()
-    required = ("S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_BUCKET")
-    return secret if len(secret) >= 24 and all(os.getenv(name, "").strip() for name in required) else ""
+    return secret if len(secret) >= 24 and storage_configured() else ""
 
 
 def signature(secret: str, expires: str) -> str:
@@ -54,6 +67,11 @@ def require_access(request: Request) -> None:
         raise HTTPException(503, "Хранилище записей ещё не настроено.", headers=NO_CACHE)
     if not unlocked(request, secret):
         raise HTTPException(401, "Откройте доступ к журналу записей.", headers=NO_CACHE)
+
+
+def require_read_access(request: Request, recording_id: str) -> None:
+    if recording_id not in PUBLIC_RECORDING_IDS or not public_recordings_available():
+        require_access(request)
 
 
 @lru_cache(maxsize=1)
@@ -95,7 +113,8 @@ def descriptor(recording_id: str, details: dict) -> dict:
 def get_access(request: Request, response: Response):
     response.headers.update(NO_CACHE)
     secret = access_secret()
-    return {"configured": bool(secret), "unlocked": unlocked(request, secret)}
+    return {"configured": bool(secret), "unlocked": unlocked(request, secret),
+            "publicAvailable": public_recordings_available()}
 
 
 @router.post("/session")
@@ -110,13 +129,27 @@ def open_session(payload: AccessRequest, request: Request, response: Response):
                         secure=os.getenv("APP_ENV") == "production" or request.url.scheme == "https",
                         path="/api/calls", max_age=SESSION_SECONDS)
     response.headers.update(NO_CACHE)
-    return {"configured": True, "unlocked": True}
+    return {"configured": True, "unlocked": True, "publicAvailable": public_recordings_available()}
 
 
 @router.get("")
 def list_calls(request: Request, response: Response, cursor: str | None = Query(default=None, max_length=2048)):
-    require_access(request)
     response.headers.update(NO_CACHE)
+    if not unlocked(request, access_secret()):
+        if cursor or not public_recordings_available():
+            require_access(request)
+        backend = storage()
+        records = []
+        for recording_id in PUBLIC_RECORDING_IDS:
+            try:
+                details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(recording_id))
+            except (BotoCoreError, ClientError) as error:
+                failure = s3_error(error)
+                if failure.status_code != 404:
+                    raise failure from error
+                continue
+            records.append(descriptor(recording_id, details))
+        return {"records": records, "cursor": None}
     backend = storage()
     try:
         page = backend.client.list_objects_v2(Bucket=backend.bucket, Prefix=PREFIX, MaxKeys=50,
@@ -178,7 +211,7 @@ async def save_call(request: Request, response: Response,
 
 @router.get("/{recording_id}")
 def get_call(recording_id: str, request: Request, response: Response):
-    require_access(request)
+    require_read_access(request, recording_id)
     backend = storage()
     try:
         details = backend.client.head_object(Bucket=backend.bucket, Key=object_key(recording_id))
@@ -190,7 +223,7 @@ def get_call(recording_id: str, request: Request, response: Response):
 
 @router.get("/{recording_id}/audio")
 def get_audio(recording_id: str, request: Request, range_header: str | None = Header(default=None, alias="Range")):
-    require_access(request)
+    require_read_access(request, recording_id)
     if range_header and (len(range_header) > 80 or not RANGE_PATTERN.fullmatch(range_header)):
         raise HTTPException(416, "Допускается один диапазон байтов.", headers=NO_CACHE)
     backend = storage()

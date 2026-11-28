@@ -1,6 +1,6 @@
 import type { CallRecord } from './call-data'
 
-export type RecordingsAccess = { configured: boolean; unlocked: boolean }
+export type RecordingsAccess = { configured: boolean; unlocked: boolean; publicAvailable: boolean }
 export type RecordingsPage = { records: CallRecord[]; cursor: string | null }
 const base = '/api/calls'
 

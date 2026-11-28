@@ -71,6 +71,7 @@ export default function App() {
   const previousRoute = useRef(route)
   const routeId = route.page === 'call' ? route.id : undefined
   const call = calls.find(({ id }) => id === routeId)
+  const canReadRecordings = access?.unlocked || access?.publicAvailable
 
   useEffect(() => {
     function updateRoute() {
@@ -88,18 +89,18 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (access?.unlocked) void loadCatalog()
-  }, [access?.unlocked])
+    if (canReadRecordings) void loadCatalog()
+  }, [canReadRecordings, access?.unlocked])
 
   useEffect(() => {
-    if (!routeId || call || !access?.unlocked) return
+    if (!routeId || call || !canReadRecordings) return
     const controller = new AbortController()
     setRecordError('')
     void getRecording(routeId, controller.signal).then((record) => {
       setCalls((current) => current.some(({ id }) => id === record.id) ? current : [...current, record])
     }).catch((error: Error) => { if (!controller.signal.aborted) setRecordError(error.message) })
     return () => controller.abort()
-  }, [access?.unlocked, call, routeId])
+  }, [canReadRecordings, access?.unlocked, call, routeId])
 
   useEffect(() => {
     if (previousRoute.current === route) return
@@ -159,10 +160,10 @@ export default function App() {
           onUpload={access?.unlocked ? () => setDialog('upload') : undefined}
           onUnlock={access?.configured && !access.unlocked ? () => setDialog('access') : undefined}
           onMore={cursor && access?.unlocked ? () => void loadCatalog(cursor) : undefined}
-          loading={loadingCatalog} notice={storageError || (access?.configured === false ? 'Хранилище записей ещё не настроено. Доступен демонстрационный звонок.' : undefined)} /> :
+          loading={loadingCatalog} notice={storageError || (access && !access.configured && !access.publicAvailable ? 'Хранилище записей ещё не настроено. Доступен демонстрационный звонок.' : undefined)} /> :
           call ? <CallDetail key={call.id} call={call} onChat={() => setDialog('chat')} /> : (
             <div className="space-y-4">
-              <EmptyState icon={Headphones} title={route.page === 'call' && !recordError && access?.unlocked ? 'Загружаем звонок…' : 'Звонок недоступен'} description={recordError || (access?.configured && !access.unlocked ? 'Откройте закрытый журнал по коду доступа.' : undefined)} />
+              <EmptyState icon={Headphones} title={route.page === 'call' && !recordError && canReadRecordings ? 'Загружаем звонок…' : 'Звонок недоступен'} description={recordError || (access?.configured && !access.unlocked && !canReadRecordings ? 'Откройте закрытый журнал по коду доступа.' : undefined)} />
               {route.page === 'call' && access?.configured && !access.unlocked && <Button onClick={() => setDialog('access')}>Открыть журнал</Button>}
               <RouteLink href="/calls" className="call-breadcrumb">Вернуться в журнал</RouteLink>
             </div>

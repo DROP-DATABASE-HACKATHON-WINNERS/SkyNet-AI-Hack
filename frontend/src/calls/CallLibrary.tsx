@@ -36,7 +36,7 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onM
       <header className="library-head">
         <h1 id="call-library-title">Журнал звонков</h1>
         {onUpload && <Button onClick={onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>}
-        {onUnlock && <Button onClick={onUnlock} aria-haspopup="dialog"><LockKeyhole className="size-4" aria-hidden="true" /> Открыть журнал</Button>}
+        {onUnlock && <Button variant="outline" onClick={onUnlock} aria-haspopup="dialog"><LockKeyhole className="size-4" aria-hidden="true" /> Войти для загрузки</Button>}
       </header>
       {notice && <p className="text-sm text-muted" role="status">{notice}</p>}
       <Card className="library-card" aria-label="Записи звонков">
