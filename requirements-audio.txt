@@ -1,0 +1,2 @@
+# Optional CPU/GPU speech-to-text worker dependency; install FFmpeg separately.
+faster-whisper>=1.1,<2
