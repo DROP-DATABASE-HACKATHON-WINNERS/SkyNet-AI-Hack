@@ -249,8 +249,27 @@ def _store_upload(file: UploadFile | None, agent_name: str, address: str | None,
     elif file:
         call.processing_status = "needs_transcription"
         call.processing_stage = "awaiting_asr"
-        call.processing_error = "Запись сохранена. Добавьте расшифровку или настройте ASR worker."
+        call.processing_error = "Запись сохранена. Для автоматической расшифровки задайте ROUTERAI_API_KEY, настройте Redis и запустите audio worker; либо добавьте текст вручную."
     return call
+
+
+def _queue_audio_if_configured(call: Call, session: Session) -> bool:
+    """Queue ASR work and keep the UI state accurate when queueing is disabled."""
+    if not os.getenv("REDIS_URL", "").strip() or not (
+        os.getenv("ROUTERAI_API_KEY", "").strip() or os.getenv("ASR_MODEL", "").strip()
+    ):
+        return False
+    call.processing_stage = "queued"
+    call.processing_error = None
+    session.commit()
+    if enqueue_transcription(call.id):
+        session.refresh(call)
+        return True
+    call.processing_stage = "awaiting_asr"
+    call.processing_error = "Не удалось поставить аудио в очередь. Проверьте подключение к Redis."
+    session.commit()
+    session.refresh(call)
+    return False
 
 
 def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
@@ -299,7 +318,7 @@ def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
             session.commit()
             session.refresh(call)
             if file is not None:
-                enqueue_transcription(call.id)
+                _queue_audio_if_configured(call, session)
             return _call_json(call, detail=True)
 
     @app.post("/api/calls/batch", status_code=201)
@@ -314,9 +333,11 @@ def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
                 session.flush()
                 output.append(_call_json(call))
             session.commit()
-            for call in session.scalars(select(Call).where(Call.id.in_([item["id"] for item in output]))):
-                enqueue_transcription(call.id)
-            return output
+            queued_calls = list(session.scalars(select(Call).where(Call.id.in_([item["id"] for item in output]))))
+            for call in queued_calls:
+                _queue_audio_if_configured(call, session)
+            calls_by_id = {call.id: call for call in queued_calls}
+            return [_call_json(calls_by_id[item["id"]]) for item in output]
 
     @app.put("/api/calls/{call_id}/transcript")
     def update_transcript(call_id: str, payload: TranscriptInput) -> dict:

@@ -15,7 +15,7 @@ from core.storage import RecordingStorage
 
 
 def transcribe_call(call_id: str) -> None:
-    """Transcribe a recording when faster-whisper is installed and configured."""
+    """Use RouterAI when configured; otherwise use the optional local Whisper model."""
     init_database()
     with SessionLocal() as session:
         call = session.get(Call, call_id)
@@ -25,6 +25,39 @@ def transcribe_call(call_id: str) -> None:
         call.processing_stage = "transcription"
         session.commit()
         audio_key = call.audio_key
+        source_file = call.source_file or "recording.mp3"
+
+    if os.getenv("ROUTERAI_API_KEY", "").strip():
+        try:
+            from core.routerai_asr import transcribe_with_routerai
+
+            rows, duration_seconds = transcribe_with_routerai(RecordingStorage().read(audio_key), source_file)
+            with SessionLocal() as session:
+                call = session.get(Call, call_id)
+                if not call:
+                    return
+                session.query(TranscriptSegment).filter_by(call_id=call_id).delete()
+                for row in rows:
+                    session.add(TranscriptSegment(
+                        call_id=call_id,
+                        start_ms=int(row["start_ms"]),
+                        end_ms=int(row["end_ms"]),
+                        speaker=str(row["speaker"]),
+                        text=str(row["text"]),
+                        emotion="unknown",
+                    ))
+                call.duration_seconds = duration_seconds
+                call.processing_status = "analysis_ready"
+                call.processing_stage = "transcription_ready_for_review"
+                call.processing_error = "Черновая расшифровка готова через RouterAI. Таймкоды и роли ориентировочные; проверьте их по записи. Эмоции не распознавались."
+                session.flush()
+                from core.analysis import analyze_call
+                analyze_call(call, session)
+                session.commit()
+            return
+        except Exception as error:
+            _mark_failed(call_id, f"Распознавание через RouterAI не удалось: {error}")
+            return
 
     model_size = os.getenv("ASR_MODEL", "").strip()
     if not model_size:
