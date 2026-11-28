@@ -160,7 +160,7 @@ export default function App() {
   }
 
   async function runReviewChat(action: ChatAction, message: string, history: ChatMessage[]) {
-    if (!managedCallId) throw new Error('Для AI-разбора войдите как руководитель.')
+    if (!managedCallId) throw new Error('Войдите в рабочее пространство, чтобы запустить AI-разбор.')
     const id = managedCallId
     const result = await reviewChat(id, action, message, history, routerCredentials)
     if (result.review) applyReview(id, result.review)

@@ -69,6 +69,10 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     path = f"/api/review/calls/{target}"
     assert client.get(path).status_code == 401
     assert client.get(f"/api/calls/{private_target}").status_code == 401
+    assert client.get(path, headers={"Authorization": "Bearer incorrect"}).status_code == 401
+    proxy = TestClient(app, base_url="https://test", headers={"Authorization": f"Bearer {secret}"})
+    assert proxy.get("/api/calls/access").json()["unlocked"] is True
+    assert proxy.get(path).is_success
     public_detail = client.get(f"/api/calls/{target}")
     assert len(public_detail.json()["transcript"]) == 1
     assert client.post("/api/calls/session", json={"code": secret}).is_success
@@ -79,6 +83,16 @@ def test_manager_import_review_and_send_without_exposing_operator_email(monkeypa
     assert roster.status_code == 200
     operator_id = roster.json()[0]["id"]
     assert client.post(path + "/chat", json={"message": "Найди ошибки", "action": "review"}).json()["review"]["priorityScore"] == 25
+
+    def add_scored_calls(state):
+        state.reviews[private_target] = review.Review(priorityScore=76)
+        state.reviews[recordings.PUBLIC_RECORDING_IDS[1]] = review.Review(priorityScore=0)
+
+    review.persist(add_scored_calls)
+    ranked = proxy.get("/api/calls").json()
+    assert [item["id"] for item in ranked["records"]] == [private_target, target, recordings.PUBLIC_RECORDING_IDS[1]]
+    assert [item["priorityScore"] for item in ranked["records"]] == [76, 25, 0]
+    assert ranked["cursor"] == "s3:"
     for action, field in [("summary", "summary"), ("feedback", "body"), ("question", "answer")]:
         assert client.post(path + "/chat", json={"message": "Проверь запись", "action": action}).json()[field]
     assert client.put(path, json={"operatorId": operator_id, "subject": "Проверка", "body": "Отредактированный текст"}).is_success

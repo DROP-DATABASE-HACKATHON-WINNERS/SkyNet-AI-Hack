@@ -72,8 +72,13 @@ def signature(secret: str, expires: str) -> str:
 
 
 def unlocked(request: Request, secret: str) -> bool:
+    if not secret:
+        return False
+    scheme, _, credential = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() == "bearer" and hmac.compare_digest(credential.encode(), secret.encode()):
+        return True
     expires, _, tag = request.cookies.get(COOKIE, "").partition(".")
-    return bool(secret and re.fullmatch(r"[0-9]{1,12}", expires) and int(expires) > time.time()
+    return bool(re.fullmatch(r"[0-9]{1,12}", expires) and int(expires) > time.time()
                 and re.fullmatch(r"[0-9a-f]{64}", tag) and hmac.compare_digest(tag, signature(secret, expires)))
 
 
@@ -82,7 +87,7 @@ def require_access(request: Request) -> None:
     if not secret:
         raise HTTPException(503, "Хранилище записей ещё не настроено.", headers=NO_CACHE)
     if not unlocked(request, secret):
-        raise HTTPException(401, "Откройте доступ к журналу записей.", headers=NO_CACHE)
+        raise HTTPException(401, "Войдите в рабочее пространство.", headers=NO_CACHE)
 
 
 def require_read_access(request: Request, recording_id: str) -> None:

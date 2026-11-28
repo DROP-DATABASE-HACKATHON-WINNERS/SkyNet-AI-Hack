@@ -74,7 +74,7 @@ export async function analyzeCall(_audio: Blob, _settings: AiSettings): Promise<
 
 export async function askAboutCall(call: CallRecord, question: string, _settings: AiSettings) {
   if (call.analysis.status !== 'ready') {
-    if (call.transcript?.length) return 'Для вопросов по реальной записи войдите как руководитель.'
+    if (call.transcript?.length) return 'Войдите в рабочее пространство, чтобы задать вопрос по записи.'
     return 'Для ответа по этой записи нужна расшифровка. Сейчас можно попробовать чат на демонстрационном звонке.'
   }
 

@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Folder, Headphones, LockKeyhole, Plus, Search, Users } from 'lucide-react'
+import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Folder, Headphones, LockKeyhole, Plus, Search, Users } from 'lucide-react'
 import { useMemo } from 'react'
 import { Badge, Button, Card, EmptyState, Input, Select } from '../components/ui'
 import { callPath, RouteLink } from '../routes'
@@ -9,12 +9,16 @@ const pageSize = 15
 const statuses = {
   ready: { label: 'Разобран', tone: 'success' },
   processing: { label: 'Анализируется', tone: 'info' },
-  unavailable: { label: 'Без анализа', tone: 'neutral' },
+  unavailable: { label: 'Без оценки', tone: 'neutral' },
   error: { label: 'Ошибка анализа', tone: 'error' },
 } as const
 
 export type LibraryView = { query: string; status: string; page: number; mode: 'all' | 'operators' }
 export const initialLibraryView: LibraryView = { query: '', status: 'all', page: 1, mode: 'all' }
+
+function analysisStatus(call: CallRecord) {
+  return call.priorityScore == null ? call.analysis.status : 'ready'
+}
 
 function CallRows({ calls }: { calls: CallRecord[] }) {
   return <ul className="call-list">
@@ -31,8 +35,8 @@ function CallRows({ calls }: { calls: CallRecord[] }) {
               {call.demo && <><span aria-hidden="true">·</span><span>Демо</span></>}
             </span>
           </span>
-          <Badge variant={call.priorityScore == null ? statuses[call.analysis.status].tone : call.priorityScore >= 50 ? 'error' : 'warning'}>
-            {call.priorityScore == null ? statuses[call.analysis.status].label : `Критичность ${call.priorityScore}`}
+          <Badge variant={call.priorityScore == null ? statuses[call.analysis.status].tone : call.priorityScore >= 50 ? 'error' : call.priorityScore > 0 ? 'warning' : 'success'}>
+            {call.priorityScore == null ? statuses[call.analysis.status].label : `Критичность ${call.priorityScore} из 100`}
           </Badge>
           <ChevronRight className="call-link-arrow size-4" aria-hidden="true" />
         </RouteLink>
@@ -48,7 +52,7 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onI
   const { query, status, mode } = view
   const filtered = useMemo(() => {
     const search = query.trim().normalize().toLocaleLowerCase('ru')
-    return calls.filter((call) => (status === 'all' || call.analysis.status === status)
+    return calls.filter((call) => (status === 'all' || analysisStatus(call) === status)
       && `${call.title} ${call.fileName} ${call.operatorName ?? ''}`.normalize().toLocaleLowerCase('ru').includes(search))
       .sort((a, b) => (b.priorityScore ?? -1) - (a.priorityScore ?? -1) || b.date.localeCompare(a.date))
   }, [calls, query, status])
@@ -75,7 +79,7 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onI
         <div className="flex flex-wrap gap-2">
           {onImport && <Button variant="outline" onClick={onImport} aria-haspopup="dialog"><Users className="size-4" aria-hidden="true" /> Загрузить операторов</Button>}
           {onUpload && <Button onClick={onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>}
-          {onUnlock && <Button variant="outline" onClick={onUnlock} aria-haspopup="dialog"><LockKeyhole className="size-4" aria-hidden="true" /> Вход руководителя</Button>}
+          {onUnlock && <Button variant="outline" onClick={onUnlock} aria-haspopup="dialog"><LockKeyhole className="size-4" aria-hidden="true" /> Войти</Button>}
         </div>
       </header>
       {notice && <p className="text-sm text-muted" role="status">{notice}</p>}
@@ -94,11 +98,15 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onI
             {Object.entries(statuses).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
           </Select>
         </div>
+        <p className="mb-3 flex items-center gap-2 text-sm text-muted">
+          <ArrowDownWideNarrow aria-hidden="true" className="size-4 shrink-0" />
+          {mode === 'operators' ? 'Папки по самому критичному звонку, записи внутри — по критичности' : 'По критичности ошибок, от высокой к низкой'}
+        </p>
         {total ? (
           mode === 'all' ? <CallRows calls={filtered.slice(start, end)} /> : <div className="operator-folders">
             {groups.slice(start, end).map((group) => <details key={group.key} className="operator-folder">
               <summary><Folder aria-hidden="true" className="size-4 text-brand-ink" /><span>{group.name}</span><Badge>{group.calls.length}</Badge>
-                {group.calls[0].priorityScore != null && <Badge variant="warning">Макс. {group.calls[0].priorityScore}</Badge>}
+                {group.calls[0].priorityScore != null && <Badge variant="warning">Макс. {group.calls[0].priorityScore} из 100</Badge>}
               </summary>
               <CallRows calls={group.calls} />
             </details>)}

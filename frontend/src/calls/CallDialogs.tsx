@@ -65,7 +65,7 @@ export function RecordingsAccessDialog({ onClose, onUnlock }: {
   const [error, setError] = useState('')
 
   return (
-    <Modal open onClose={onClose} title="Вход руководителя">
+    <Modal open onClose={onClose} title="Вход в рабочее пространство">
       <form className="space-y-4" onSubmit={async (event) => {
         event.preventDefault()
         if (!code.trim() || pending) return
