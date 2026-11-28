@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import ipaddress
 import logging
 import math
 import os
@@ -85,6 +86,17 @@ def unlocked(request: Request, secret: str) -> bool:
 
 
 def require_access(request: Request) -> None:
+    client_host = request.client.host if request.client else ""
+    try:
+        local_client = ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        local_client = False
+    if (
+        local_client
+        and os.getenv("SKYNET_ALLOW_LOCAL_WORKSPACE") == "1"
+        and os.getenv("APP_ENV", "development").casefold() != "production"
+    ):
+        return
     secret = access_secret()
     if not secret:
         raise HTTPException(503, "Хранилище записей ещё не настроено.", headers=NO_CACHE)

@@ -63,6 +63,8 @@ db хранит данные, migrate однократно применяет SQ
 | Переменная | Назначение |
 | --- | --- |
 | `APP_ENV` | Метка среды. В примере `development`, в Dokploy задайте `production`. |
+| `SKYNET_WORKSPACE_ENABLED` | Подключает DB/ASR API (`/api/workspace`); по умолчанию выключен. |
+| `SKYNET_ALLOW_LOCAL_WORKSPACE` | Для локальной разработки разрешает DB/ASR API без S3-токена только loopback-клиентам и только когда `APP_ENV` не `production`. По умолчанию выключен. |
 | `DATABASE_URL` | SQLAlchemy URL. По умолчанию SQLite `sqlite:///./data/skynet.db`; для команды используйте PostgreSQL URL. |
 | `SEED_DEMO_DATA` | Добавлять ли учебные диалоги при первом запуске (по умолчанию `true`). Шесть тарифов добавляются при пустой таблице независимо от флага. |
 | `REDIS_URL` | Redis для очереди `audio`. Если пусто, загрузки сохраняются без фоновой транскрибации. |

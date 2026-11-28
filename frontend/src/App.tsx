@@ -18,6 +18,7 @@ import { FeedbackDrawer, feedbackErrors } from './calls/FeedbackDrawer'
 import { editReviewAnnotations, getReview, readMailSettings, rememberMailSettings, reviewChat, saveReview, sendFeedback } from './calls/review-api'
 import type { AnnotationEdit, ChatAction, Draft, Review, ReviewWorkspace } from './calls/review-api'
 import { callPath, navigateTo, readRoute, RouteLink } from './routes'
+import { TranscriptionPage } from './calls/TranscriptionPage'
 import './calls/workspace.css'
 
 function initialRoute() {
@@ -275,13 +276,14 @@ export default function App() {
         </RouteLink>
       )}>
         <div className="flex items-center gap-2">
+          <Button variant="on-dark" onClick={() => navigateTo('/transcribe')}>Транскрибатор</Button>
           <Button variant="on-dark" className="settings-trigger" aria-haspopup="dialog" aria-label="Настройки" onClick={() => setDialog('settings')}>
             <Settings className="size-4" aria-hidden="true" /><span className="hidden sm:inline">Настройки</span>
           </Button>
         </div>
       </Masthead>
       <main ref={main} className={`call-workspace${route.page === 'library' ? ' workspace-library' : ''}`} tabIndex={-1}>
-        {route.page === 'library' ? <CallLibrary calls={calls} view={libraryView} onViewChange={setLibraryView}
+        {route.page === 'transcribe' ? <TranscriptionPage /> : route.page === 'library' ? <CallLibrary calls={calls} view={libraryView} onViewChange={setLibraryView}
           onUpload={access?.unlocked ? () => setDialog('upload') : undefined}
           onImport={access?.unlocked ? () => setDialog('operators') : undefined}
           onMore={cursor && access?.unlocked ? () => void loadCatalog(cursor) : undefined}
