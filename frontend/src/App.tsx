@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
 import { Button, EmptyState, FileDropzone, Masthead, Modal } from './components/ui'
 import { MAX_AUDIO_BYTES, prepareRecording } from './calls/audio'
-import { analyzeCall, initialSettings } from './calls/call-data'
+import { initialSettings } from './calls/call-data'
 import type { CallRecord } from './calls/call-data'
 import { CallDetail } from './calls/CallDetail'
 import type { CallPlayback } from './calls/CallDetail'
@@ -94,7 +94,6 @@ export default function App() {
   const routerCredentials = settings.provider === 'routerai' && settings.model.trim() && settings.apiKey.trim()
     ? { model: settings.model.trim(), apiKey: settings.apiKey.trim() } : undefined
   const aiConfigured = Boolean(manager?.workspace.aiConfigured || routerCredentials)
-  const hasDetails = Boolean(call?.demo || call?.transcript !== undefined)
   const canReadRecordings = access?.unlocked || access?.publicAvailable
 
   useEffect(() => {
@@ -113,34 +112,51 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (canReadRecordings) void loadCatalog()
-  }, [canReadRecordings, access?.unlocked])
+    if (canReadRecordings && route.page === 'library') void loadCatalog()
+  }, [canReadRecordings, access?.unlocked, route.page])
 
   useEffect(() => {
     if (!managedCallId) return
     let mounted = true
     void getReview(managedCallId).then(workspace => {
       if (!mounted) return
-      setReviewState({ id: managedCallId, workspace, draft: workspace.review })
+      setReviewState(current => {
+        if (current?.id !== managedCallId) return { id: managedCallId, workspace, draft: workspace.review }
+        const previous = current.workspace.review
+        const draft = Object.fromEntries(Object.entries(current.draft).map(([key, value]) => [
+          key, value === previous[key as keyof Review] ? workspace.review[key as keyof Review] : value,
+        ])) as Draft
+        return { id: managedCallId, workspace, draft }
+      })
       if (managedCallId === demoCall.id) {
         setCalls(current => current.map(item => updateDemoCall(item, workspace.review)))
       }
     }).catch((error: Error) => { if (mounted) toast.error(error.message) })
     return () => { mounted = false }
-  }, [managedCallId])
+  }, [managedCallId, call?.priorityScore])
 
   useEffect(() => {
-    if (!routeId || hasDetails || !canReadRecordings) return
+    if (!routeId || routeId === demoCall.id || !canReadRecordings) return
     const controller = new AbortController()
+    let next: ReturnType<typeof setTimeout> | undefined
     setRecordError('')
-    void getRecording(routeId, controller.signal).then((record) => {
-      if (controller.signal.aborted) return
-      setCalls((current) => current.some(({ id }) => id === record.id)
-        ? current.map((item) => item.id === record.id ? { ...item, transcript: record.transcript ?? null } : item)
-        : [...current, { ...record, transcript: record.transcript ?? null }])
-    }).catch((error: Error) => { if (!controller.signal.aborted) setRecordError(error.message) })
-    return () => controller.abort()
-  }, [canReadRecordings, access?.unlocked, hasDetails, routeId])
+    function refresh() {
+      if (!routeId) return
+      void getRecording(routeId, controller.signal).then(record => {
+        if (controller.signal.aborted) return
+        setCalls(current => current.some(item => item.id === record.id)
+          ? current.map(item => item.id === record.id ? { ...item, ...record } : item)
+          : [...current, record])
+        if (['queued', 'transcribing', 'analyzing', 'awaiting_ai', 'awaiting_roles'].includes(record.processingStage ?? '')) {
+          next = setTimeout(refresh, 8_000)
+        }
+      }).catch((error: Error) => {
+        if (!controller.signal.aborted) setRecordError(error.message)
+      })
+    }
+    refresh()
+    return () => { controller.abort(); clearTimeout(next) }
+  }, [canReadRecordings, access?.unlocked, routeId])
 
   useEffect(() => {
     if (previousRoute.current === route) return
@@ -256,15 +272,11 @@ export default function App() {
     const prepared = await prepareRecording(file)
     const stored = await storeRecording(prepared)
     const { id } = stored
-    setCalls((current) => [{ ...stored, analysis: { status: 'processing' } }, ...current.filter((record) => record.id !== id)])
+    setCalls(current => [stored, ...current.filter(record => record.id !== id)])
     setLibraryView(initialLibraryView)
     navigateTo(callPath(id))
     toast.success('Запись сохранена в журнале')
-    void analyzeCall(prepared.blob, settings).then((analysis) => {
-      setCalls((current) => current.map((item) => item.id === id ? { ...item, analysis } : item))
-    }).catch(() => {
-      setCalls((current) => current.map((item) => item.id === id ? { ...item, analysis: { status: 'error', message: 'Не удалось обработать запись.' } } : item))
-    })
+
   }
 
   return (
@@ -310,7 +322,7 @@ export default function App() {
         onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
         onJump={at => playback.current?.jump(at)} onSave={() => void updateReview('save')} onSend={includeAudio => void updateReview('send', includeAudio)}
         onCorrections={() => void updateReview('corrections')} onGenerate={() => void updateReview('feedback')} />}
-      <SettingsDialog open={dialog === 'settings' || dialog === 'feedback-settings'} settings={settings} mail={mail}
+      <SettingsDialog open={dialog === 'settings' || dialog === 'feedback-settings'} settings={settings} mail={mail} workspaceId={access?.workspaceId}
         onClose={() => setDialog(dialog === 'feedback-settings' ? 'feedback' : null)} onSaveMail={next => {
         setMail(next)
         try { rememberMailSettings(next) }

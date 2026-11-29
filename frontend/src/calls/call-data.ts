@@ -36,6 +36,8 @@ export type CallRecord = {
   operatorId?: string | null
   operatorName?: string | null
   priorityScore?: number | null
+  processingStage?: string | null
+  processingMessage?: string | null
   analysis: AnalysisState
 }
 
@@ -65,11 +67,6 @@ export function timecode(seconds: number) {
   const two = (value: number) => String(value).padStart(2, '0')
   const minutes = Math.floor(total / 60)
   return `${minutes >= 60 ? `${Math.floor(minutes / 60)}:` : ''}${two(minutes % 60)}:${two(total % 60)}`
-}
-
-// Replace these adapters when the transcription, analysis and chat services are connected.
-export async function analyzeCall(_audio: Blob, _settings: AiSettings): Promise<AnalysisState> {
-  return { status: 'unavailable' }
 }
 
 export async function askAboutCall(call: CallRecord, question: string, _settings: AiSettings) {

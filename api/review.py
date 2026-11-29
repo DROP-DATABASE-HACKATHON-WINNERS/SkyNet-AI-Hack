@@ -20,7 +20,7 @@ from core.feedback_report import feedback_issues, final_replies, render_feedback
 from core.mail_settings import MailAddress, MailProfile
 from core.review_store import (
     DEFAULT_MAIL_NOTE, Catalogue, Operator, Review, TranscriptMark, TranscriptRange, identify_finding,
-    operator_id, read_catalogue, review_priority, update_catalogue,
+    operator_id, operator_name_id, read_catalogue, review_priority, update_catalogue,
 )
 from pipelines.feedback_service import MAX_AUDIO_ATTACHMENT, Delivery, deliver_message
 
@@ -32,7 +32,8 @@ DEMO_SOURCE = Path(__file__).resolve().parents[1] / "frontend/src/calls/demo-cal
 
 
 class OperatorImport(BaseModel):
-    csv: str = Field(min_length=1, max_length=150_000)
+    csv: str | None = Field(default=None, min_length=1, max_length=150_000)
+    text: str | None = Field(default=None, min_length=1, max_length=150_000)
 
 
 class DraftInput(BaseModel):
@@ -209,8 +210,34 @@ def get_operators(response: Response, workspace: Workspace):
 
 @router.post("/operators/import")
 def import_operators(payload: OperatorImport, response: Response, workspace: Workspace):
-    operators = parse_operators(payload.csv)
-    updated = persist(lambda state: state.operators.update({item.id: item for item in operators}), workspace)
+    if payload.text is not None:
+        operators = []
+        for index, line in enumerate(payload.text.splitlines(), 1):
+            if not line.strip():
+                continue
+            name, _, address = line.partition(";")
+            name, address = " ".join(name.split()), address.strip().lower()
+            if not name or len(name) > 160 or (address and (len(address) > 254 or not EMAIL.fullmatch(address))):
+                raise HTTPException(422, f"Строка {index}: укажите имя и, при необходимости, email через точку с запятой.")
+            operators.append(Operator(id=operator_name_id(name), name=name, email=address or None))
+        if not 1 <= len(operators) <= 200:
+            raise HTTPException(422, "Введите от 1 до 200 имён, по одному на строку.")
+    elif payload.csv is not None:
+        operators = parse_operators(payload.csv)
+    else:
+        raise HTTPException(422, "Введите имена операторов.")
+
+    def save_operators(state: Catalogue):
+        for item in operators:
+            match = next((existing for existing in state.operators.values()
+                          if existing.name.casefold() == item.name.casefold()
+                          and (not item.email or not existing.email or item.email == existing.email)), None)
+            if payload.text is not None and match:
+                state.operators[match.id] = item.model_copy(update={"id": match.id, "email": item.email or match.email})
+            else:
+                state.operators[item.id] = item
+
+    updated = persist(save_operators, workspace)
     response.headers.update(NO_CACHE)
     return list(updated.operators.values())
 

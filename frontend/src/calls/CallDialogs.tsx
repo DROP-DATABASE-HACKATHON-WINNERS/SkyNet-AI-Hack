@@ -12,9 +12,9 @@ const settingsTabs = [
   { value: 'technical', label: 'Технические' },
 ] as const
 
-function SettingsForm({ settings, onSave, mail, onSaveMail }: {
+function SettingsForm({ settings, onSave, mail, onSaveMail, workspaceId }: {
   settings: AiSettings; onSave: (settings: AiSettings) => void
-  mail: MailSettings; onSaveMail: (settings: MailSettings) => void
+  mail: MailSettings; onSaveMail: (settings: MailSettings) => void; workspaceId?: string
 }) {
   const [tab, setTab] = useState<'product' | 'technical'>('technical')
   const [draft, setDraft] = useState(settings)
@@ -24,13 +24,18 @@ function SettingsForm({ settings, onSave, mail, onSaveMail }: {
     <>
       <Tabs items={settingsTabs} value={tab} onChange={setTab} ids={ids} label="Разделы настроек" />
       <TabPanel value="product" active={tab === 'product'} ids={ids}>
-        <div className="pt-5"><EmptyState icon={Settings2} title="Продуктовые настройки" description="Настройки разбора звонков появятся после подключения AI-пайплайна." /></div>
+        <div className="pt-5"><EmptyState icon={Settings2} title="Продуктовые настройки" description="Пользовательских параметров разбора пока нет." /></div>
       </TabPanel>
       <TabPanel value="technical" active={tab === 'technical'} ids={ids}>
+        {workspaceId && <div className="settings-form border-b border-line pb-5">
+          <h3 className="font-semibold">Локальный GPU-агент</h3>
+          <label>ID рабочего пространства<Input readOnly value={workspaceId} onFocus={event => event.currentTarget.select()} /></label>
+          <p className="text-sm text-muted">Укажите этот ID в настройках агента на ноутбуке, чтобы он обрабатывал загрузки из этого браузера.</p>
+        </div>}
         <MailSettingsForm settings={mail} onSave={onSaveMail} />
         <form className="settings-form" onSubmit={(event) => { event.preventDefault(); onSave(draft) }}>
           <h3 className="font-semibold">AI-провайдер</h3>
-          <p className="text-sm leading-relaxed text-muted">Настройки действуют до перезагрузки. Руководитель может использовать свой ключ RouterAI. Остальные провайдеры настраиваются на сервере.</p>
+          <p className="text-sm leading-relaxed text-muted">Ключ RouterAI для чата и ручной генерации действует до перезагрузки страницы. Ключ для автоматического анализа задаётся в настройках GPU-агента.</p>
           <label>
             Провайдер LLM
             <Select value={draft.provider} onChange={(event) => {
@@ -94,12 +99,12 @@ function MailSettingsForm({ settings, onSave }: { settings: MailSettings; onSave
   </form>
 }
 
-export function SettingsDialog({ open, settings, onClose, onSave, mail, onSaveMail }: {
+export function SettingsDialog({ open, settings, onClose, onSave, mail, onSaveMail, workspaceId }: {
   open: boolean; settings: AiSettings; onClose: () => void; onSave: (settings: AiSettings) => void
-  mail: MailSettings; onSaveMail: (settings: MailSettings) => void
+  mail: MailSettings; onSaveMail: (settings: MailSettings) => void; workspaceId?: string
 }) {
   return <Modal open={open} onClose={onClose} title="Настройки">
-    <SettingsForm settings={settings} onSave={onSave} mail={mail} onSaveMail={onSaveMail} />
+    <SettingsForm settings={settings} onSave={onSave} mail={mail} onSaveMail={onSaveMail} workspaceId={workspaceId} />
   </Modal>
 }
 

@@ -1,12 +1,12 @@
 import { Mail, RefreshCw, Save, Sparkles, Users } from 'lucide-react'
 import { useState } from 'react'
-import { Badge, Button, Card, Input, Modal, Textarea } from '../components/ui'
+import { Badge, Button, Card, Modal, Textarea } from '../components/ui'
 import { timecode } from './call-data'
 import { importOperators } from './review-api'
 import type { Draft, ReviewWorkspace } from './review-api'
 
 export function OperatorImportDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
-  const [csv, setCsv] = useState('')
+  const [text, setText] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   return <Modal open title="Загрузить операторов" onClose={onClose}>
@@ -14,25 +14,16 @@ export function OperatorImportDialog({ onClose, onImported }: { onClose: () => v
       event.preventDefault()
       setPending(true)
       setError('')
-      try { await importOperators(csv); onImported() }
+      try { await importOperators(text); onImported() }
       catch (problem) { setError((problem as Error).message) }
       finally { setPending(false) }
     }}>
-      <p className="text-sm text-muted">Загрузите CSV с колонками «Имя» и «Email». Записи с одинаковой почтой обновляются.</p>
-      <label className="grid gap-2 text-sm font-semibold">Файл CSV
-        <Input type="file" accept=".csv,text/csv" disabled={pending} onChange={async (event) => {
-          const file = event.currentTarget.files?.[0]
-          if (!file) return
-          if (file.size > 150_000) { setError('Файл должен быть меньше 150 КБ.'); return }
-          try { setCsv(await file.text()); setError('') }
-          catch { setError('Не удалось прочитать файл.') }
-        }} />
-      </label>
+      <p className="text-sm text-muted">Введите по одному имени на строку. Если нужен email для обратной связи, укажите его через точку с запятой.</p>
       <label className="grid gap-2 text-sm font-semibold">Список операторов
-        <Textarea value={csv} maxLength={150000} rows={5} placeholder={'Имя;Email\nИван Иванов;ivan@example.com'} disabled={pending} onChange={event => setCsv(event.currentTarget.value)} />
+        <Textarea value={text} maxLength={150000} rows={6} placeholder={'Ирина Иванова\nПётр Петров;petrov@example.com'} disabled={pending} onChange={event => setText(event.currentTarget.value)} />
       </label>
       {error && <p role="alert" className="text-sm text-error">{error}</p>}
-      <Button type="submit" loading={pending} disabled={!csv.trim()}><Users aria-hidden="true" className="size-4" /> Импортировать</Button>
+      <Button type="submit" loading={pending} disabled={!text.trim()}><Users aria-hidden="true" className="size-4" /> Импортировать</Button>
     </form>
   </Modal>
 }
@@ -72,7 +63,7 @@ export function ManagerPanel({ workspace, draft, hasTranscript, busy, onChange, 
           <Save className="size-4" aria-hidden="true" /> Сохранить резюме
         </Button>
       </div>
-      {!workspace.aiConfigured && <p className="text-sm text-muted">Для генерации подключите LLM в технических настройках.</p>}
+      {!workspace.aiConfigured && <p className="text-sm text-muted">Для ручной генерации подключите LLM в технических настройках.</p>}
     </div>
   </Card>
 }

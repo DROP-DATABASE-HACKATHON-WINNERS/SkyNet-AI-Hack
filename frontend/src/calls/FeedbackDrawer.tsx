@@ -125,7 +125,7 @@ export function FeedbackDrawer({ open, call, workspace, draft, mail, busy, onClo
           ) : (
             <label className="grid gap-2 text-sm font-semibold">Оператор
               <Select value={draft.operatorId ?? ''} disabled={busy} onChange={event => onChange({ ...draft, operatorId: event.currentTarget.value || null })}>
-                <option value="">Не назначен</option>{workspace.operators.map(item => <option key={item.id} value={item.id}>{item.name} · {item.email}</option>)}
+                <option value="">Не назначен</option>{workspace.operators.map(item => <option key={item.id} value={item.id}>{item.email ? `${item.name} · ${item.email}` : item.name}</option>)}
               </Select>
             </label>
           )}
@@ -150,6 +150,7 @@ export function FeedbackDrawer({ open, call, workspace, draft, mail, busy, onClo
           {review.delivery === 'failed' && <p className="text-sm text-error" role="status">Почтовый сервис отклонил письмо.</p>}
           {!hasTranscript && <p className="text-sm text-muted">Для PDF нужна расшифровка звонка.</p>}
           {!allCorrected && <p className="text-sm text-muted">Заполните исправления для всех ошибок перед отправкой.</p>}
+          {operator && !operator.email && <p className="text-sm text-muted">Для отправки добавьте email оператора в справочнике.</p>}
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" disabled={busy || !dirty} onClick={onSave}><Save className="size-4" aria-hidden="true" /> Сохранить черновик</Button>
             <Button variant="outline" disabled={busy || correctionsDirty || !hasTranscript || !allCorrected}

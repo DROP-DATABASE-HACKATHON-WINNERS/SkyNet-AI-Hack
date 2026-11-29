@@ -6,6 +6,7 @@ from botocore.exceptions import ClientError
 from pydantic import BaseModel, Field, field_validator
 
 CATALOGUE_KEY = "skynet-ai-hack/features/review/private/catalogue.json"
+PUBLIC_AUTOMATION_KEY = "skynet-ai-hack/features/review/public-automation/catalogue.json"
 SEVERITY_POINTS = {"critical": 35, "high": 25, "medium": 15, "low": 5}
 DEFAULT_MAIL_NOTE = "Здравствуйте! Разбор звонка во вложении."
 
@@ -13,7 +14,7 @@ DEFAULT_MAIL_NOTE = "Здравствуйте! Разбор звонка во в
 class Operator(BaseModel):
     id: str
     name: str
-    email: str
+    email: str | None = None
 
 
 class TranscriptRange(BaseModel):
@@ -65,13 +66,17 @@ def operator_id(email: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"skynet-operator:{email.casefold()}"))
 
 
+def operator_name_id(name: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"skynet-operator-name:{name.casefold()}"))
+
+
 def review_priority(severities) -> int:
     return min(100, sum(SEVERITY_POINTS.get(item, 10) for item in severities))
 
 
-def read_catalogue(backend, workspace: str | None = None) -> tuple[Catalogue, str | None]:
+def _read_catalogue(backend, key: str) -> tuple[Catalogue, str | None]:
     try:
-        result = backend.client.get_object(Bucket=backend.bucket, Key=catalogue_key(workspace))
+        result = backend.client.get_object(Bucket=backend.bucket, Key=key)
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") not in {"NoSuchKey", "404", "NotFound"}:
             raise
@@ -83,17 +88,34 @@ def read_catalogue(backend, workspace: str | None = None) -> tuple[Catalogue, st
         body.close()
 
 
+def read_catalogue(backend, workspace: str | None = None) -> tuple[Catalogue, str | None]:
+    catalogue, version = _read_catalogue(backend, catalogue_key(workspace))
+    defaults, _ = _read_catalogue(backend, PUBLIC_AUTOMATION_KEY)
+    for recording_id, automatic in defaults.reviews.items():
+        existing = catalogue.reviews.get(recording_id)
+        if existing is None:
+            catalogue.reviews[recording_id] = automatic
+        elif existing.priorityScore is None:
+            catalogue.reviews[recording_id] = existing.model_copy(update={
+                "findings": automatic.findings, "priorityScore": automatic.priorityScore,
+                "summary": existing.summary or automatic.summary,
+                "corrections": {**automatic.corrections, **existing.corrections},
+            })
+    return catalogue, version
+
+
 def catalogue_key(workspace: str | None) -> str:
     return f"skynet-ai-hack/features/review/workspaces/{workspace}/catalogue.json" if workspace else CATALOGUE_KEY
 
 
-def update_catalogue(backend, mutate: Callable[[Catalogue], None], workspace: str | None = None) -> Catalogue:
+def update_catalogue(backend, mutate: Callable[[Catalogue], None], workspace: str | None = None, *, public: bool = False) -> Catalogue:
+    key = PUBLIC_AUTOMATION_KEY if public else catalogue_key(workspace)
     for attempt in range(4):
-        data, version = read_catalogue(backend, workspace)
+        data, version = _read_catalogue(backend, key) if public else read_catalogue(backend, workspace)
         mutate(data)
         try:
             backend.client.put_object(
-                Bucket=backend.bucket, Key=catalogue_key(workspace), ContentType="application/json",
+                Bucket=backend.bucket, Key=key, ContentType="application/json",
                 Body=data.model_dump_json().encode(),
                 **({"IfMatch": version} if version else {"IfNoneMatch": "*"}),
             )

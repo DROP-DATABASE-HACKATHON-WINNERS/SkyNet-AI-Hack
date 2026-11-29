@@ -22,16 +22,18 @@ class Store:
     def __init__(self):
         self.catalogues = {}
         self.recordings = {recordings.object_key(item) for item in (*recordings.PUBLIC_RECORDING_IDS, PRIVATE_TARGET)}
+        self.uploads = {}
+        self.transcripts = {}
 
     def get_object(self, *, Bucket, Key, Range=None):
-        if Key.endswith("/catalogue.json"):
+        if Key.endswith("/catalogue.json") or "/processing/" in Key:
             if Key not in self.catalogues:
                 raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
             version, content = self.catalogues[Key]
-            return {"Body": BytesIO(content), "ETag": f'"{version}"'}
+            return {"Body": BytesIO(content), "ETag": f'"{version}"', "ContentLength": len(content)}
         if Key.endswith(".mp3"):
             self.head_object(Key=Key)
-            audio = b"ID3\x00"
+            audio = self.uploads[Key][1] if Key in self.uploads else b"ID3\x00"
             if Range:
                 begin, end = Range.removeprefix("bytes=").split("-")
                 length = len(audio)
@@ -41,13 +43,19 @@ class Store:
                 return {"Body": StreamingBody(BytesIO(audio), len(audio)), "ContentLength": len(audio),
                         "ContentRange": f"bytes {start}-{stop}/{length}"}
             return {"Body": StreamingBody(BytesIO(audio), len(audio)), "ContentLength": len(audio)}
-        payload = dumps([{"at": 2, "end": 4, "text": "Есть ли цена после акции?", "speaker": "Клиент"}], ensure_ascii=False).encode()
+        if Key in self.transcripts:
+            payload = self.transcripts[Key]
+        elif "/workspaces/" in Key:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        else:
+            payload = dumps([{"at": 2, "end": 4, "text": "Есть ли цена после акции?", "speaker": "Клиент"}], ensure_ascii=False).encode()
         return {"Body": BytesIO(payload), "ContentLength": len(payload)}
 
     def head_object(self, *, Key, **kwargs):
         if Key not in self.recordings:
             raise ClientError({"Error": {"Code": "NoSuchKey"}}, "HeadObject")
-        return {"Metadata": {"duration": "30", "name": "Test.mp3"}, "LastModified": datetime.now(timezone.utc)}
+        metadata = self.uploads[Key][0] if Key in self.uploads else {"duration": "30", "name": "Test.mp3"}
+        return {"Metadata": metadata, "LastModified": datetime.now(timezone.utc)}
 
     def list_objects_v2(self, *, Prefix, **kwargs):
         return {"Contents": [{"Key": key} for key in self.recordings if key.startswith(Prefix)]}
@@ -55,11 +63,16 @@ class Store:
     def put_object(self, *, Key, Body, **kwargs):
         if Key.endswith(".mp3"):
             self.recordings.add(Key)
+            self.uploads[Key] = kwargs["Metadata"], Body.read()
+            return
+        if "/transcripts/" in Key:
+            self.transcripts[Key] = Body
             return
         version = self.catalogues.get(Key, (0, None))[0]
         condition = {"IfMatch": f'"{version}"'} if version else {"IfNoneMatch": "*"}
         assert all(kwargs.get(key) == value for key, value in condition.items())
         self.catalogues[Key] = version + 1, Body
+        return {"ETag": f'"{version + 1}"'}
 
 
 def configure_backend(monkeypatch):
@@ -71,6 +84,87 @@ def configure_backend(monkeypatch):
     monkeypatch.setattr(recordings, "storage", lambda: backend)
     monkeypatch.setattr(review, "storage", lambda: backend)
     return backend
+
+
+def test_uploaded_audio_is_transcribed_and_scored_in_its_workspace(monkeypatch, tmp_path):
+    from core import web_pipeline
+    from core.block4.model import RouterModel
+    from pipelines import web_worker
+
+    backend = configure_backend(monkeypatch)
+    monkeypatch.setattr(web_worker, "ROOT", tmp_path)
+    (tmp_path / "snapshot.md").write_text("Catalogue", encoding="utf-8")
+    monkeypatch.delenv("ROUTERAI_API_KEY", raising=False)
+    client = TestClient(create_app(), base_url="https://test")
+    workspace = client.post("/api/calls/workspace").json()["workspaceId"]
+    roster = client.post("/api/review/operators/import", json={"text": "Ирина Иванова\nПётр Петров"})
+    assert [(item["name"], item["email"]) for item in roster.json()] == [("Ирина Иванова", None), ("Пётр Петров", None)]
+    uploaded = client.post("/api/calls", content=b"ID3\x00", headers={
+        "Content-Type": "audio/mpeg", "X-Recording-Name": "test.mp3", "X-Recording-Duration": "3",
+    })
+    assert uploaded.is_success and uploaded.json()["processingStage"] == "queued"
+    recording_id = uploaded.json()["id"]
+    key = recordings.object_key(recording_id, workspace)
+    path = f"/api/calls/{recording_id}"
+    transcriptions = []
+
+    def transcribe(source, duration):
+        transcriptions.append(source.read_bytes())
+        return [
+            {"at": 0, "end": 1.4, "speaker": "Оператор", "text": "Сам виноват.",
+             "words": [{"text": "Сам", "start_ms": 100.3, "end_ms": 300.3}]},
+            {"at": 1.5, "end": duration, "speaker": "Клиент", "text": "Пишите на exam@example.com."},
+        ]
+
+    monkeypatch.setattr(web_worker, "transcribe", transcribe)
+    assert web_worker.process(backend, key, recording_id, workspace, tmp_path, False) == "awaiting_ai"
+    detail = client.get(path).json()
+    assert detail["processingStage"] == "awaiting_ai"
+    assert [turn["speaker"] for turn in detail["transcript"]] == ["Оператор", "Клиент"]
+
+    async def emotion_votes(targets, **provider):
+        assert "exam@example.com" not in str(targets)
+        assert provider["model"] == "z-ai/glm-5.3-flash"
+        return {"0": -1, "1": 0}
+
+    async def ask(self, role, payload):
+        assert self.config.gpt_model == "openai/gpt-4o-mini"
+        assert "exam@example.com" not in str(payload)
+        if role == "analyst":
+            return {"items": [{"id": "logic", "category": "empathy", "spans": [[0, 0]],
+                               "comment": "Обвинение клиента", "action": "Предложите помощь",
+                               "policy_question": "Можно ли обвинять клиента?"},
+                              {"id": "unchecked", "category": "recommendation", "spans": [[0, 0]],
+                               "comment": "Предложить иной канал связи", "action": "Уточнить доступный канал"}]}
+        if role == "factchecker":
+            return {"items": []}
+        return {"decisions": [{"ids": ["logic"], "status": "accept", "reason": "Противоречит регламенту"}], "requests": []}
+
+    async def policy(self, role, payload):
+        return {"verdict": "noncompliant", "reason": "Прямое обвинение", "rule": "RESPECT", "policy_version": payload["policy_version"]}
+
+    def generate(payload):
+        return {"dialogue": [{"text": "Давайте разберёмся вместе.", "ids": [payload["findings"][0]["id"]]}]}
+
+    monkeypatch.setenv("ROUTERAI_API_KEY", "test-only")
+    monkeypatch.delenv("BLOCK3_GPT_MODEL", raising=False)
+    monkeypatch.setattr(web_pipeline, "score_emotions", emotion_votes)
+    monkeypatch.setattr(web_pipeline.HTTPAdapters, "ask", ask)
+    monkeypatch.setattr(RouterModel, "__call__", policy)
+    monkeypatch.setattr(web_pipeline, "summarize", lambda turns: "Оператор не предложил помощь.")
+    monkeypatch.setattr(web_pipeline, "generate", generate)
+    assert web_worker.process(backend, key, recording_id, workspace, tmp_path, False) == "ready"
+    assert transcriptions == [b"ID3\x00"]
+    detail = client.get(path).json()
+    assert detail["processingStage"] == "ready" and detail["priorityScore"] == 15
+    assert "осталась на проверке" in detail["processingMessage"]
+    assert detail["transcript"][0]["emotion"] == "напряжённо"
+    saved = client.get(f"/api/review/calls/{recording_id}").json()["review"]
+    assert saved["summary"] == "Оператор не предложил помощь."
+    assert saved["corrections"][saved["findings"][0]["id"]] == "Давайте разберёмся вместе."
+    isolated = TestClient(create_app(), base_url="https://test")
+    isolated.post("/api/calls/workspace")
+    assert isolated.get(path).status_code == 404
 
 
 def test_manager_import_review_and_send_without_exposing_operator_email(monkeypatch):

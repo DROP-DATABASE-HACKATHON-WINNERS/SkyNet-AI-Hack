@@ -45,13 +45,17 @@ async def fact_lookup(payload: dict):
 
 @app.post("/emotions")
 async def emotions(targets: list[dict]):
+    return await score_emotions(targets, url=os.environ["EMOTION_TEXT_URL"],
+                                key=os.environ["EMOTION_TEXT_KEY"], model=os.environ["EMOTION_TEXT_MODEL"])
+
+
+async def score_emotions(targets: list[dict], *, url: str, key: str, model: str):
     results = {}
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
         for start in range(0, len(targets), 12):
             batch = targets[start:start + 12]
-            response = await client.post(os.environ["EMOTION_TEXT_URL"],
-                headers={"Authorization": "Bearer " + os.environ["EMOTION_TEXT_KEY"]},
-                json={"model": os.environ["EMOTION_TEXT_MODEL"], "temperature": 0,
+            response = await client.post(url, headers={"Authorization": "Bearer " + key},
+                json={"model": model, "temperature": 0,
                       "messages": [{"role": "system", "content": PROMPT},
                                    {"role": "user", "content": json.dumps(batch, ensure_ascii=False)}]})
             response.raise_for_status()

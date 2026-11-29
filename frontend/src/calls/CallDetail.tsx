@@ -37,7 +37,7 @@ function IssueSummary({ analysis, onJump }: { analysis: AnalysisState; onJump: (
         </>
       ) : (
         <p className="text-sm leading-relaxed text-muted" role="status">
-          {analysis.status === 'processing' ? 'Анализируем запись…' : analysis.status === 'error' ? analysis.message : 'Автоматический анализ появится после подключения AI-пайплайна. Запись уже можно прослушать.'}
+          {analysis.status === 'processing' ? 'Запись обрабатывается…' : analysis.status === 'error' ? analysis.message : 'Автоматический анализ пока недоступен.'}
         </p>
       )}
     </Card>
@@ -204,7 +204,7 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
           </div>
         </>
       ) : (
-        <EmptyState icon={AudioLines} title={analysis.status === 'processing' ? 'Готовим расшифровку…' : 'Расшифровка пока недоступна'} description="Реплики оператора и клиента появятся после подключения сервиса транскрипции." />
+        <EmptyState icon={AudioLines} title={analysis.status === 'processing' ? 'Готовим расшифровку…' : 'Расшифровка пока недоступна'} description={analysis.status === 'error' ? analysis.message : undefined} />
       )}
     </Card>
   )
@@ -246,6 +246,9 @@ export function CallDetail({ call, onChat, playback, managerPanel, annotations }
         </Button>
       </div>
       <CallPlayer call={call} audio={audio} position={position} onPosition={setPosition} error={error} onError={setError} />
+      {managerPanel && (call.processingMessage || ['queued', 'transcribing', 'analyzing'].includes(call.processingStage ?? '')) &&
+        <p className="text-sm text-muted" role="status">{call.processingMessage || (call.processingStage === 'queued'
+          ? 'Звонок в очереди локального агента.' : call.processingStage === 'transcribing' ? 'Готовим расшифровку…' : 'Анализируем разговор…')}</p>}
       {managerPanel || <IssueSummary analysis={call.analysis} onJump={jump} />}
       <Transcript analysis={call.analysis} published={call.transcript} operatorName={call.operatorName} position={position}
         onJump={jump} annotations={annotations} onChat={onChat} />

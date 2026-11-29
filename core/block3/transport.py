@@ -94,7 +94,7 @@ class Config:
     def __post_init__(self) -> None:
         for name in ("gpt_url", "policy_url", "fact_url"):
             _endpoint(getattr(self, name), f"BLOCK3_{name.upper()}")
-        if not re.fullmatch(r"gpt-[a-z0-9][a-z0-9._-]*", self.gpt_model, re.IGNORECASE):
+        if not re.fullmatch(r"(?:openai/)?gpt-[a-z0-9][a-z0-9._-]*", self.gpt_model, re.IGNORECASE):
             raise ValueError("BLOCK3_GPT_MODEL must be a GPT model name (gpt-...)")
         if not self.gpt_key or any(not 33 <= ord(c) <= 126 for c in self.gpt_key):
             raise ValueError("Invalid BLOCK3_GPT_KEY")

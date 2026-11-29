@@ -21,6 +21,7 @@ from starlette.responses import StreamingResponse
 
 from core.connectors import S3Connector
 from core.review_store import Catalogue, public_review_metadata, read_catalogue
+from core.web_processing import read_processing
 
 router = APIRouter(prefix="/api/calls", tags=["recordings"])
 logger = logging.getLogger(__name__)
@@ -51,6 +52,9 @@ class PublishedPhrase(BaseModel):
     end: float = Field(ge=0, allow_inf_nan=False)
     speaker: Literal["Оператор", "Клиент"]
     text: str = Field(min_length=1, max_length=3000)
+    emotion: Literal["спокойно", "напряжённо", "нейтрально"] | None = None
+    words: list[dict] | None = None
+    audio_vote: int | None = None
 
 
 published_phrases = TypeAdapter(list[PublishedPhrase])
@@ -173,7 +177,8 @@ def descriptor(recording_id: str, details: dict) -> dict:
         "id": recording_id, "fileName": filename, "title": filename.removesuffix(".mp3").strip() or "Запись звонка",
         "date": details["LastModified"].isoformat(), "duration": float(meta.get("duration", "0")),
         "audio": f"/api/calls/{recording_id}/audio", "converted": meta.get("converted") == "1",
-        "analysis": {"status": "unavailable"},
+        "analysis": {"status": "processing" if meta.get("automation") == "1" else "unavailable"},
+        "processingStage": "queued" if meta.get("automation") == "1" else None,
     }
 
 
@@ -190,7 +195,7 @@ def recording_transcript(
         result = backend.client.get_object(Bucket=backend.bucket, Key=f"{prefix}{recording_id}.json")
         body = result["Body"]
         try:
-            limit = 128 * 1024
+            limit = 2 * 1024 * 1024
             if result["ContentLength"] > limit:
                 logger.warning("Transcript exceeds size limit for %s", recording_id)
                 return None
@@ -253,7 +258,8 @@ def open_workspace(request: Request, response: Response):
                             samesite="strict", secure=os.getenv("APP_ENV") == "production" or request.url.scheme == "https",
                             path="/api", max_age=WORKSPACE_SECONDS)
         response.headers.update(NO_CACHE)
-        return {"configured": True, "unlocked": True, "shared": False, "publicAvailable": public_recordings_available()}
+        return {"configured": True, "unlocked": True, "shared": False, "workspaceId": workspace,
+                "publicAvailable": public_recordings_available()}
     return get_access(request, response)
 
 
@@ -334,7 +340,7 @@ async def save_call(request: Request, response: Response,
     reverse_millis = 9_999_999_999_999 - time.time_ns() // 1_000_000
     recording_id = f"{reverse_millis:013d}-{uuid4().hex}"
     key = object_key(recording_id, workspace)
-    metadata = {"name": quote(filename, safe=""), "duration": str(x_recording_duration),
+    metadata = {"name": quote(filename, safe=""), "duration": str(x_recording_duration), "automation": "1",
                 "converted": "1" if x_recording_converted else "0"}
     with SpooledTemporaryFile(max_size=1024**2) as audio:
         size = 0
@@ -374,9 +380,26 @@ def get_call(recording_id: str, request: Request, response: Response):
     response.headers.update(NO_CACHE)
     record = descriptor(recording_id, details)
     manager = bool(workspace or unlocked(request, access_secret()))
-    record["transcript"] = recording_transcript(backend, recording_id, record["duration"], manager=manager, workspace=workspace)
+    transcript = recording_transcript(backend, recording_id, record["duration"], manager=manager, workspace=workspace)
+    record["transcript"] = [phrase.model_dump(exclude={"words", "audio_vote"}, exclude_none=True)
+                            for phrase in transcript] if transcript is not None else None
     if manager:
         record.update(public_review_metadata(manager_catalogue(backend, workspace), recording_id))
+        try:
+            state, _ = read_processing(backend, recording_id, None if recording_id in PUBLIC_RECORDING_IDS else workspace)
+        except (BotoCoreError, ClientError, ValueError):
+            state = {}
+        if record.get("priorityScore") is not None:
+            record["processingStage"] = "ready"
+            record["analysis"] = {"status": "unavailable"}
+            record["processingMessage"] = state.get("message") if state.get("status") == "ready" else None
+        elif state:
+            record["processingStage"] = state.get("status") or record["processingStage"]
+            record["processingMessage"] = state.get("message")
+            if state.get("status") in {"failed", "awaiting_roles", "awaiting_ai"}:
+                record["analysis"] = {"status": "error", "message": state.get("message", "Обработка ожидает настройки.")}
+            elif state.get("status") in {"transcribing", "analyzing", "ready"}:
+                record["analysis"] = {"status": "processing"}
     return record
 
 

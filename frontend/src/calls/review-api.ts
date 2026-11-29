@@ -1,4 +1,4 @@
-export type Operator = { id: string; name: string; email: string }
+export type Operator = { id: string; name: string; email: string | null }
 export type ReviewFinding = { id: string; phrase: number; kind: 'error' | 'opportunity'; severity: string; at: number; end: number; title: string; detail: string; improvement: string; suggestedReply?: string }
 export type TranscriptRange = { phrase: number; start: number; end: number; text: string }
 export type TranscriptMark = { id: string; ranges: TranscriptRange[] }
@@ -49,7 +49,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
   return data
 }
 
-export const importOperators = (csv: string) => request<Operator[]>('/operators/import', 'POST', { csv })
+export const importOperators = (text: string) => request<Operator[]>('/operators/import', 'POST', { text })
 export const getReview = (id: string) => request<ReviewWorkspace>(`/calls/${encodeURIComponent(id)}`)
 export const saveReview = (id: string, draft: Draft) => request<Review>(`/calls/${encodeURIComponent(id)}`, 'PUT', draft)
 export const editReviewAnnotations = (id: string, edit: AnnotationEdit) =>
