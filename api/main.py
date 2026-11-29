@@ -11,6 +11,7 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
+from api.block2 import router as block2_router
 from core.engine import run_pipeline
 from core.schemas import TaskInput, TaskOutput
 
@@ -80,6 +81,7 @@ class SPAFiles(StaticFiles):
 
 def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
     app = FastAPI(lifespan=lifespan)
+    app.include_router(block2_router)
     app.state.bot_task = None
 
     @app.get("/health")

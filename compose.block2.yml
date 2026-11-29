@@ -1,0 +1,23 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        WITH_BLOCK2: "1"
+    environment:
+      BLOCK2_SERVICE_TOKEN: ${BLOCK2_SERVICE_TOKEN:?Set the private HTTP bearer token}
+      ROUTERAI_API_KEY: ${ROUTERAI_API_KEY:?Set the dedicated model key}
+      BLOCK2_MODEL_DIR: /models/hubert
+      BLOCK2_STATE_DIR: /app/data/block2/service
+      BLOCK2_DEVICE: cpu
+    volumes:
+      - type: bind
+        source: ${BLOCK2_MODEL_HOST_DIR:?Set the local HuBERT snapshot directory}
+        target: /models/hubert
+        read_only: true
+        bind:
+          create_host_path: false
+      - block2-state:/app/data/block2/service
+
+volumes:
+  block2-state:

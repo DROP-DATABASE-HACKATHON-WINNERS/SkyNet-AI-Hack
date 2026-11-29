@@ -1,0 +1,7 @@
+-r requirements.txt
+numpy>=1.26,<3
+scipy>=1.13,<2
+soundfile>=0.13,<1
+torch>=2.5,<3
+transformers>=4.48,<6
+safetensors>=0.5,<1

@@ -13,11 +13,15 @@ RUN mkdir -p /build-output \
 FROM docker.io/library/python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
+COPY requirements.txt requirements-block2.txt ./
+ARG WITH_BLOCK2=0
+RUN if [ "$WITH_BLOCK2" = "1" ]; then \
+        pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch>=2.5,<3' && pip install --no-cache-dir -r requirements-block2.txt; \
+    else pip install --no-cache-dir -r requirements.txt; fi \
     && groupadd --gid 10001 app \
     && useradd --uid 10001 --gid app app \
-    && chown app:app /app
+    && mkdir -p /app/data/block2/service \
+    && chown -R app:app /app
 COPY --chown=10001:10001 . .
 COPY --from=frontend --chown=10001:10001 /build-output/ /app/
 
