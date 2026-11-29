@@ -74,6 +74,11 @@ class Store:
         self.catalogues[Key] = version + 1, Body
         return {"ETag": f'"{version + 1}"'}
 
+    def delete_object(self, *, Bucket, Key):
+        self.recordings.discard(Key)
+        self.uploads.pop(Key, None)
+        self.transcripts.pop(Key, None)
+
 
 def configure_backend(monkeypatch):
     for name in ("S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY", "RECORDINGS_ACCESS_TOKEN"):
@@ -461,3 +466,37 @@ def test_configured_workspace_uses_server_router_and_plain_letter(monkeypatch):
     assert turn.text == personal
     draft = client.put(path, json={"subject": "**Тема**", "mailNote": "*Сообщение*"}).json()
     assert draft["subject"] == "Тема" and draft["mailNote"] == "Сообщение"
+
+
+def test_private_transcript_copy_and_recording_deletion_are_scoped(monkeypatch):
+    from core.feedback_report import timecode
+    from core.web_processing import read_processing, write_processing
+
+    backend = configure_backend(monkeypatch)
+    first = TestClient(create_app(), base_url="https://test")
+    second = TestClient(create_app(), base_url="https://test")
+    scope = first.post("/api/calls/workspace").json()["workspaceId"]
+    second.post("/api/calls/workspace")
+    shared = recordings.PUBLIC_RECORDING_IDS[0]
+    private_text = dumps([{"at": 0, "end": 1, "speaker": "Клиент", "text": "original"}], ensure_ascii=False).encode()
+    backend.client.transcripts[f"skynet-ai-hack/features/transcripts/workspaces/{scope}/{shared}.json"] = private_text
+    assert first.get(f"/api/calls/{shared}").json()["transcript"][0]["text"] == "original"
+    assert second.get(f"/api/calls/{shared}").json()["transcript"][0]["text"] != "original"
+    assert first.delete(f"/api/calls/{shared}").status_code == 403
+
+    upload = first.post("/api/calls", headers={"X-Recording-Name": "fixture.mp3", "X-Recording-Duration": "3",
+                                             "Content-Type": "audio/mpeg"}, content=b"ID3\x00").json()
+    ident = upload["id"]
+    path = f"/api/calls/{ident}"
+    assert upload["canDelete"] is True
+    assert second.delete(path).status_code == 404
+    version = write_processing(backend, ident, scope, None, status="analyzing")
+    assert first.delete(path).status_code == 409
+    write_processing(backend, ident, scope, version, status="ready")
+    transcript_key = f"skynet-ai-hack/features/transcripts/workspaces/{scope}/{ident}.json"
+    backend.client.transcripts[transcript_key] = private_text
+    assert first.put(f"/api/review/calls/{ident}", json={"summary": "fixture"}).is_success
+    assert first.delete(path).json() == {"deleted": True}
+    assert first.get(path).status_code == 404 and transcript_key not in backend.client.transcripts
+    assert read_processing(backend, ident, scope)[0]["status"] == "deleted"
+    assert timecode(9.999) == "00:09" and timecode(69.999) == "01:09"

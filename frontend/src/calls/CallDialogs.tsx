@@ -2,14 +2,15 @@ import { Bot, Mail, Send } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Badge, Button, Drawer, Input, Modal, Select, Textarea } from '../components/ui'
-import { askAboutCall, initialSettings, providers } from './call-data'
+import { askAboutCall, initialSettings } from './call-data'
 import type { AiSettings, CallRecord } from './call-data'
 import { emptyMailSettings } from './review-api'
 import type { ChatAction, MailSettings } from './review-api'
+import type { ServerAI } from './recordings-api'
 
-function SettingsForm({ settings, onSave, mail, onSaveMail, workspaceId }: {
+function SettingsForm({ settings, onSave, mail, onSaveMail, workspaceId, serverAI }: {
   settings: AiSettings; onSave: (settings: AiSettings) => void
-  mail: MailSettings; onSaveMail: (settings: MailSettings) => void; workspaceId?: string
+  mail: MailSettings; onSaveMail: (settings: MailSettings) => void; workspaceId?: string; serverAI?: ServerAI | null
 }) {
   const [draft, setDraft] = useState(settings)
 
@@ -21,28 +22,28 @@ function SettingsForm({ settings, onSave, mail, onSaveMail, workspaceId }: {
         <p className="text-sm text-muted">Укажите этот ID в настройках агента на ноутбуке, чтобы он обрабатывал загрузки из этого браузера.</p>
       </div>}
       <MailSettingsForm settings={mail} onSave={onSaveMail} />
-      <form className="settings-form" onSubmit={(event) => { event.preventDefault(); onSave(draft) }}>
-        <h3 className="font-semibold">AI-провайдер</h3>
-        <p className="text-sm leading-relaxed text-muted">В подключённом пространстве чат использует серверный RouterAI автоматически. Если нужен другой ключ RouterAI, его можно указать для текущей вкладки.</p>
-        <label>
-          Провайдер LLM
-          <Select value={draft.provider} onChange={(event) => {
-            const provider = providers.find(({ id }) => id === event.currentTarget.value)
-            if (provider) setDraft({ ...initialSettings, provider: provider.id, endpoint: provider.endpoint, timeoutSeconds: draft.timeoutSeconds })
-          }}>
-            {providers.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-          </Select>
-        </label>
-        {draft.provider !== 'demo' && (
-          <>
-            <label>Базовый URL API<Input type="url" value={draft.endpoint} readOnly={draft.provider === 'routerai'} placeholder="https://api.example.com/v1" required onChange={(event) => setDraft({ ...draft, endpoint: event.currentTarget.value })} /></label>
-            <label>Модель<Input value={draft.model} placeholder="Идентификатор модели" required onChange={(event) => setDraft({ ...draft, model: event.currentTarget.value })} /></label>
-            <label>API-ключ<Input type="password" autoComplete="off" value={draft.apiKey} placeholder="Ключ провайдера" onChange={(event) => setDraft({ ...draft, apiKey: event.currentTarget.value })} /></label>
-            <label>Тайм-аут запроса, секунды<Input type="number" min={5} max={120} value={Number.isNaN(draft.timeoutSeconds) ? '' : draft.timeoutSeconds} required onChange={(event) => setDraft({ ...draft, timeoutSeconds: event.currentTarget.valueAsNumber })} /></label>
-          </>
-          )}
-          <Button type="submit">Сохранить настройки</Button>
-        </form>
+      <section className="settings-form">
+        <h3 className="font-semibold">AI-провайдер · RouterAI</h3>
+        <p className="text-sm text-muted">{serverAI?.state === 'ready' ? `Сервер подключён. Чат и ручная генерация используют ${serverAI.model}.`
+          : serverAI?.state === 'workspace_not_linked' ? 'Ключ есть на сервере. Это пространство ещё не добавлено в REVIEW_LLM_WORKSPACES.'
+          : serverAI?.state === 'key_missing' ? 'Веб-сервер не получил ROUTERAI_API_KEY. Ключ локального GPU-агента настраивается отдельно.'
+          : 'Статус сервера появится после открытия рабочего пространства.'}</p>
+        <dl className="grid gap-2 text-sm">
+          <div><dt className="font-semibold">Ошибки и роли</dt><dd>GPT‑4o mini по умолчанию</dd></div>
+          <div><dt className="font-semibold">Эмоции по тексту, регламент, факты и учебный диалог</dt><dd>GLM‑5.3 Flash</dd></div>
+          <div><dt className="font-semibold">Автоматическое резюме</dt><dd>DeepSeek V4.1 Flash 1017</dd></div>
+          <div><dt className="font-semibold">Локальная обработка</dt><dd>Whisper, Community‑1 и HuBERT DUSHA</dd></div>
+        </dl>
+        <details>
+          <summary className="cursor-pointer text-sm font-semibold">Другой ключ RouterAI для этой вкладки</summary>
+          <form className="settings-form mt-3" onSubmit={(event) => { event.preventDefault(); onSave(draft) }}>
+            <label>Модель чата<Input value={draft.model} required onChange={event => setDraft({ ...draft, model: event.currentTarget.value })} /></label>
+            <label>API-ключ<Input type="password" autoComplete="off" value={draft.apiKey} onChange={event => setDraft({ ...draft, apiKey: event.currentTarget.value })} /></label>
+            <Button type="submit">Применить к вкладке</Button>
+            {settings.apiKey && <Button variant="outline" onClick={() => { setDraft(initialSettings); onSave(initialSettings) }}>Вернуть серверный ключ</Button>}
+          </form>
+        </details>
+      </section>
     </>
   )
 }
@@ -86,27 +87,27 @@ function MailSettingsForm({ settings, onSave }: { settings: MailSettings; onSave
   </form>
 }
 
-export function SettingsDialog({ open, settings, onClose, onSave, mail, onSaveMail, workspaceId }: {
+export function SettingsDialog({ open, settings, onClose, onSave, mail, onSaveMail, workspaceId, serverAI }: {
   open: boolean; settings: AiSettings; onClose: () => void; onSave: (settings: AiSettings) => void
-  mail: MailSettings; onSaveMail: (settings: MailSettings) => void; workspaceId?: string
+  mail: MailSettings; onSaveMail: (settings: MailSettings) => void; workspaceId?: string; serverAI?: ServerAI | null
 }) {
   return <Modal open={open} onClose={onClose} title="Настройки">
-    <SettingsForm settings={settings} onSave={onSave} mail={mail} onSaveMail={onSaveMail} workspaceId={workspaceId} />
+    <SettingsForm settings={settings} onSave={onSave} mail={mail} onSaveMail={onSaveMail} workspaceId={workspaceId} serverAI={serverAI} />
   </Modal>
 }
 
 export type ChatMessage = { role: 'user' | 'assistant'; text: string }
 const suggestions = ['Кратко перескажи звонок', 'Какие ошибки были?', 'Как оператор мог ответить?']
 
-export function CallChat({ open, call, settings, messages, onClose, onAppend, onAction, annotationCount }: {
+export function CallChat({ open, call, messages, onClose, onAppend, onAction, onSummary, annotationCount }: {
   open: boolean
   call: CallRecord
-  settings: AiSettings
   messages: ChatMessage[]
   annotationCount: number
   onClose: () => void
   onAppend: (message: ChatMessage) => void
   onAction?: (action: ChatAction, message: string, history: ChatMessage[]) => Promise<string>
+  onSummary: (feedback: string) => void
 }) {
   const [question, setQuestion] = useState('')
   const [pending, setPending] = useState(false)
@@ -123,7 +124,7 @@ export function CallChat({ open, call, settings, messages, onClose, onAppend, on
     setPending(true)
     onAppend({ role: 'user', text: trimmed })
     try {
-      const answer = onAction ? await onAction(action, trimmed, messages) : await askAboutCall(call, trimmed, settings)
+      const answer = onAction ? await onAction(action, trimmed, messages) : await askAboutCall(call, trimmed)
       onAppend({ role: 'assistant', text: answer })
     } catch (problem) {
       onAppend({ role: 'assistant', text: problem instanceof Error ? problem.message : 'Не удалось получить ответ.' })
@@ -141,16 +142,16 @@ export function CallChat({ open, call, settings, messages, onClose, onAppend, on
     <Drawer open={open} onClose={onClose} title="Чат по звонку">
       <div className="chat-layout">
         <div className="space-y-2">
-          <Badge variant="neutral"><Bot className="size-3.5" aria-hidden="true" /> {onAction ? 'Помощник руководителя' : 'Демо'}</Badge>
+          <Badge variant="neutral"><Bot className="size-3.5" aria-hidden="true" /> {onAction ? 'Помощник руководителя' : call.demo ? 'Демо' : 'Модель недоступна'}</Badge>
           <p className="break-words text-sm text-muted">{call.title}</p>
         </div>
         {onAction && <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={pending} onClick={() => void send(question || 'Перегенерируй резюме по звонку.', 'summary')}>Перегенерировать резюме</Button>
+          <Button variant="outline" size="sm" disabled={pending} onClick={() => onSummary(question)}>Перегенерировать резюме</Button>
           <Button variant="outline" size="sm" disabled={pending} onClick={() => void send(question || 'Перегенерируй письмо оператору.', 'feedback')}>Перегенерировать письмо</Button>
           {annotationCount > 0 && <Button variant="outline" size="sm" disabled={pending}
             onClick={() => void send(question || 'Что можно улучшить в отмеченных мной фрагментах? Учти снятые ошибки.')}>Обсудить разметку ({annotationCount})</Button>}
         </div>}
-        {!onAction && messages.length === 0 && (
+        {!onAction && call.demo && messages.length === 0 && (
           <div className="space-y-3">
             <p className="text-sm">Спросите об итогах разговора, замечаниях или возможном ответе оператора.</p>
             <div className="flex flex-wrap gap-2">

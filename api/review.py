@@ -15,10 +15,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from api.recordings import NO_CACHE, PublishedPhrase, object_key, recording_transcript, require_workspace, s3_error, storage
+from api.recordings import NO_CACHE, PUBLIC_RECORDING_IDS, PublishedPhrase, object_key, recording_transcript, require_workspace, s3_error, storage
 from core.feedback_report import feedback_issues, final_replies, render_feedback_pdf
 from core.mail_settings import MailAddress, MailProfile
 from core.pii import mask_payload, mask_text
+from core.review_provider import ROUTERAI_URL, review_provider
 from core.review_store import (
     DEFAULT_MAIL_NOTE, Catalogue, Operator, Review, TranscriptMark, TranscriptRange, identify_finding,
     operator_id, operator_name_id, read_catalogue, review_priority, update_catalogue,
@@ -97,19 +98,6 @@ def mail_enabled() -> bool:
     return bool(os.getenv("FEEDBACK_SERVICE_URL", "").strip() and os.getenv("FEEDBACK_SERVICE_TOKEN", "").strip())
 
 
-def review_provider(workspace: str | None) -> tuple[str, str, str] | None:
-    allowed = os.getenv("REVIEW_LLM_WORKSPACES", os.getenv("SKYNET_GPU_WORKSPACES", "")).split()
-    if workspace is not None and workspace not in allowed:
-        return None
-    key = os.getenv("ROUTERAI_API_KEY", "").strip()
-    model = os.getenv("REVIEW_LLM_MODEL", "").strip()
-    if workspace is None and model and (legacy_key := os.getenv("REVIEW_LLM_API_KEY", "").strip()):
-        return os.getenv("REVIEW_LLM_BASE_URL", "https://routerai.ru/api/v1"), model, legacy_key
-    if key:
-        return "https://routerai.ru/api/v1", model or "z-ai/glm-5.3-flash", key
-    return None
-
-
 def catalogue(workspace: str | None = None) -> Catalogue:
     try:
         return read_catalogue(storage(), workspace)[0]
@@ -138,7 +126,7 @@ def demo_review_data() -> tuple[list[PublishedPhrase], Review]:
     transcript = [PublishedPhrase.model_validate(item) for item in data["transcript"]]
     findings = [{**item, "at": transcript[item["phrase"]].at, "end": transcript[item["phrase"]].end}
                 for item in data["findings"]]
-    review = Review(summary=data["summary"], subject=data["subject"], body=data["body"],
+    review = Review(summary=data["summary"], subject=data["subject"], body=data["body"], demoVersion=data.get("version"),
                     priorityScore=score_findings(findings), findings=findings)
     return transcript, review
 
@@ -146,6 +134,10 @@ def demo_review_data() -> tuple[list[PublishedPhrase], Review]:
 def review_for(state: Catalogue, recording_id: str) -> Review:
     stored = state.reviews.get(recording_id)
     if stored is not None:
+        if recording_id == DEMO_ID:
+            baseline = demo_review_data()[1]
+            if stored.demoVersion != baseline.demoVersion:
+                return baseline.model_copy(update={"demoRecipient": stored.demoRecipient})
         return stored.model_copy(update={
             "subject": stored.subject.replace("*", ""), "mailNote": stored.mailNote.replace("*", ""),
         })
@@ -352,7 +344,7 @@ def edit_annotations(
 
 TASKS = {
     "question": "Ответь на вопрос по записи. Ссылайся на таймкоды. Если в тексте ответа нет, сообщи об этом.",
-    "summary": "Перепиши резюме разговора с учётом комментария руководителя. Заполни summary.",
+    "summary": "Перепиши резюме. Учти комментарий руководителя из request и сохранённую разметку. Не добавляй факты, которых нет в разговоре. Заполни summary.",
     "feedback": "Заполни subject и body обычным текстом без Markdown и звёздочек. В body дай приветствие и одну короткую фразу о приложенном PDF. Без пересказа, списка ошибок и подписи.",
     "review": "Найди ошибки оператора и упущенные возможности. Для каждой заполни findings с индексом реплики и способом улучшения. Если ошибок нет, верни пустой список.",
     "corrections": "Для каждого элемента feedbackErrors верни в corrections по его id исправленную реплику. Для одинакового replyGroup предложи один и тот же текст, устраняющий все ошибки этой группы. Пиши конкретные слова оператора без вымышленных обещаний.",
@@ -362,21 +354,31 @@ TASKS = {
 @router.post("/calls/{recording_id}/chat")
 def call_chat(recording_id: str, payload: ChatInput, response: Response, workspace: Workspace):
     transcript = transcript_for_review(recording_id, workspace)
-    provider = ("https://routerai.ru/api/v1", payload.router.model, payload.router.apiKey) if payload.router else review_provider(workspace)
+    provider = (ROUTERAI_URL, payload.router.model, payload.router.apiKey) if payload.router else review_provider(workspace)
     if not provider:
         raise HTTPException(503, "Подключите AI-провайдер в настройках.")
     endpoint, model, key = provider
+    cloud_transcript = transcript
+    if workspace and recording_id in PUBLIC_RECORDING_IDS:
+        public = recording_transcript(storage(), recording_id, max(turn.end for turn in transcript))
+        if public and len(public) == len(transcript):
+            cloud_transcript = public
     source = [{"phrase": index, **item.model_dump(exclude={"words", "audio_vote"})}
-              for index, item in enumerate(transcript)]
+              for index, item in enumerate(cloud_transcript)]
     current_review = review_for(catalogue(workspace), recording_id)
     targets = correction_targets(current_review, transcript) if payload.action in {"corrections", "feedback"} else []
     if payload.action == "corrections" and not targets:
         raise HTTPException(409, "В разборе нет ошибок для исправления.")
-    marks = [[{"phrase": part.phrase, "at": transcript[part.phrase].at, "start": part.start, "end": part.end, "text": part.text[:300]}
+    marks = [[{"phrase": part.phrase, "at": transcript[part.phrase].at, "start": part.start, "end": part.end,
+               "text": (part.text if cloud_transcript[part.phrase].text == transcript[part.phrase].text
+                        else cloud_transcript[part.phrase].text)[:300]}
               for part in mark.ranges
               if part.phrase < len(transcript) and transcript[part.phrase].text[part.start:part.end] == part.text]
              for mark in current_review.marks]
     command = TASKS[payload.action]
+    public_text_by_time = {original.at: safe.text for original, safe in zip(transcript, cloud_transcript)
+                           if original.text != safe.text}
+    cloud_targets = [{**target, "original": public_text_by_time.get(target["at"], target["original"])} for target in targets]
     try:
         result = httpx.post(
             endpoint.rstrip("/") + "/chat/completions",
@@ -397,7 +399,7 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
                     "dismissedErrors": current_review.dismissedFindings,
                     "activeFindings": current_review.findings,
                     "previousSummary": current_review.summary,
-                    "feedbackErrors": targets,
+                    "feedbackErrors": cloud_targets,
                     "previousCorrections": {target["id"]: current_review.corrections[target["id"]]
                                             for target in targets if target["id"] in current_review.corrections}
                                            if payload.action == "feedback" else {},
@@ -409,6 +411,7 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
         raise HTTPException(502, "Не удалось получить корректный ответ от AI-провайдера.") from error
     if payload.action == "feedback":
+        generated.answer = generated.answer.replace("*", "")
         generated.subject = generated.subject.replace("*", "").strip()
         generated.body = generated.body.replace("*", "").strip()
     output = generated.model_dump(exclude={"findings", "corrections"})
@@ -557,8 +560,8 @@ def send_feedback(recording_id: str, response: Response, workspace: Workspace, p
         state.reviews[recording_id] = latest.model_copy(update={"delivery": "sending", "messageId": digest})
 
     persist(reserve, workspace)
-    message = {"recipient": recipient, "subject": review.subject,
-               "body": f"{review.mailNote.strip() or DEFAULT_MAIL_NOTE}\n\n{signature}",
+    message = {"recipient": recipient, "subject": review.subject.replace("*", ""),
+               "body": f"{review.mailNote.strip() or DEFAULT_MAIL_NOTE}\n\n{signature}".replace("*", ""),
                "message_id": digest, "connection": connection, "attachments": attachments}
     delivery = "unknown"
     size_rejected = False

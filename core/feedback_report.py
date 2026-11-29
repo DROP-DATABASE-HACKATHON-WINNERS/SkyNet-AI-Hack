@@ -93,9 +93,8 @@ def original_markup(value: str, ranges: list[tuple[int, int]]) -> str:
 
 
 def timecode(seconds: float) -> str:
-    minutes, milliseconds = divmod(round(seconds * 1000), 60_000)
-    rest, fraction = divmod(milliseconds, 1000)
-    return f"{minutes:02d}:{rest:02d}.{fraction:03d}"
+    minutes, remainder = divmod(max(0, int(seconds)), 60)
+    return f"{minutes:02d}:{remainder:02d}"
 
 
 @lru_cache(maxsize=1)

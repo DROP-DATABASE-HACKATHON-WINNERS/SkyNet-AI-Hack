@@ -1,6 +1,7 @@
 import type { CallRecord } from './call-data'
 
-export type RecordingsAccess = { configured: boolean; unlocked: boolean; publicAvailable: boolean; workspaceId?: string }
+export type ServerAI = { state: 'ready' | 'key_missing' | 'workspace_not_linked'; model: string | null }
+export type RecordingsAccess = { configured: boolean; unlocked: boolean; publicAvailable: boolean; workspaceId?: string; serverAI?: ServerAI | null }
 export type RecordingsPage = { records: CallRecord[]; cursor: string | null }
 const base = '/api/calls'
 
@@ -28,6 +29,10 @@ export function listRecordings(cursor?: string) {
 
 export function getRecording(id: string, signal: AbortSignal) {
   return request<CallRecord>(`/${encodeURIComponent(id)}`, { signal })
+}
+
+export function deleteRecording(id: string) {
+  return request<{ deleted: boolean }>(`/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export function storeRecording({ blob, fileName, duration, converted }: { blob: Blob; fileName: string; duration: number; converted: boolean }) {

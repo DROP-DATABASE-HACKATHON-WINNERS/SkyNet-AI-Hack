@@ -2,6 +2,7 @@ import { Mail, RefreshCw, Save, Sparkles, Users } from 'lucide-react'
 import { useState } from 'react'
 import { Badge, Button, Card, Modal, Textarea } from '../components/ui'
 import { timecode } from './call-data'
+import type { Utterance } from './call-data'
 import { importOperators } from './review-api'
 import type { Draft, ReviewWorkspace } from './review-api'
 
@@ -29,12 +30,12 @@ export function OperatorImportDialog({ onClose, onImported }: { onClose: () => v
 }
 
 type ManagerPanelProps = {
-  workspace: ReviewWorkspace; draft: Draft; hasTranscript: boolean; busy: boolean
+  workspace: ReviewWorkspace; draft: Draft; hasTranscript: boolean; busy: boolean; transcript?: Utterance[] | null
   onChange: (draft: Draft) => void; onSave: () => void; onReview: () => void
   onRegenerateSummary: () => void; onWrite: () => void; onJump?: (at: number) => void
 }
 
-export function ManagerPanel({ workspace, draft, hasTranscript, busy, onChange, onSave, onReview, onRegenerateSummary, onWrite, onJump }: ManagerPanelProps) {
+export function ManagerPanel({ workspace, draft, hasTranscript, busy, transcript, onChange, onSave, onReview, onRegenerateSummary, onWrite, onJump }: ManagerPanelProps) {
   const { review } = workspace
   return <Card className="call-section" aria-labelledby="manager-panel-title">
     <div className="section-title"><span className="section-icon"><Mail className="size-5" aria-hidden="true" /></span><h2 id="manager-panel-title">Разбор и обратная связь</h2>
@@ -46,12 +47,6 @@ export function ManagerPanel({ workspace, draft, hasTranscript, busy, onChange, 
         <Sparkles className="size-4" aria-hidden="true" /> Найти ошибки и упущенные возможности
       </Button>
     </div>
-    {review.findings.length > 0 && <ul className="findings">{review.findings.map(item => <li className="rounded-xl border border-line p-3" key={item.id}>
-      <div className="flex flex-wrap items-center gap-2"><strong>{item.title}</strong><Badge variant={item.kind === 'error' ? 'error' : 'info'}>{item.kind === 'error' ? 'Ошибка' : 'Упущенная возможность'}</Badge>
-        <button type="button" className="time-chip" onClick={() => onJump?.(item.at)}>{timecode(item.at)}</button>
-      </div>
-      <p className="text-sm text-muted">{item.detail}</p><p className="text-sm">{item.improvement}</p>
-    </li>)}</ul>}
     <div className="grid gap-2">
       <label htmlFor="review-summary" className="text-sm font-semibold">Резюме для руководителя</label>
       <Textarea id="review-summary" rows={3} maxLength={6000} value={draft.summary} disabled={busy} onChange={event => onChange({ ...draft, summary: event.currentTarget.value })} />
@@ -63,7 +58,30 @@ export function ManagerPanel({ workspace, draft, hasTranscript, busy, onChange, 
           <Save className="size-4" aria-hidden="true" /> Сохранить резюме
         </Button>
       </div>
-      {!workspace.aiConfigured && <p className="text-sm text-muted">Для ручной генерации подключите LLM в технических настройках.</p>}
+      {!workspace.aiConfigured && <p className="text-sm text-muted">Статус подключения RouterAI доступен в настройках.</p>}
     </div>
+    {(['error', 'opportunity'] as const).map(kind => {
+      const items = review.findings.filter(item => item.kind === kind)
+      const manual = kind === 'error' ? review.marks : []
+      if (!items.length && kind === 'opportunity') return null
+      return <section key={kind} aria-label={kind === 'error' ? 'Допущенные ошибки' : 'Упущенные возможности'}>
+        <h3 className="mb-2 font-semibold">{kind === 'error' ? 'Допущенные ошибки' : 'Упущенные возможности'}</h3>
+        {items.length ? <ul className="findings">{items.map(item => <li className="rounded-xl border border-line p-3" key={item.id}>
+          <div className="flex flex-wrap items-center gap-2"><strong>{item.title}</strong>
+            <button type="button" className="time-chip" onClick={() => onJump?.(item.at)}>{timecode(item.at)}</button>
+          </div>
+          <p className="text-sm text-muted">{item.detail}</p><p className="text-sm">{item.improvement}</p>
+        </li>)}</ul> : !manual.length && <p className="text-sm text-muted">{review.priorityScore == null ? 'Оценка ещё не готова.' : 'Подтверждённых ошибок нет.'}</p>}
+        {manual.length > 0 && <ul className="findings">{manual.map(mark => {
+          const at = transcript?.[mark.ranges[0].phrase]?.at
+          return <li key={mark.id} className="rounded-xl border border-line p-3">
+            <div className="flex flex-wrap items-center gap-2"><strong>Отмечено руководителем</strong>
+              {at !== undefined && <button type="button" className="time-chip" onClick={() => onJump?.(at)}>{timecode(at)}</button>}
+            </div>
+            <p className="text-sm text-muted">{mark.ranges.map(range => range.text).join(' … ')}</p>
+          </li>
+        })}</ul>}
+      </section>
+    })}
   </Card>
 }

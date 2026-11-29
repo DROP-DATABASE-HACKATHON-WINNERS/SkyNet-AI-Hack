@@ -38,25 +38,16 @@ export type CallRecord = {
   priorityScore?: number | null
   processingStage?: string | null
   processingMessage?: string | null
+  canDelete?: boolean
   analysis: AnalysisState
 }
 
 export type AiSettings = {
-  provider: string
-  endpoint: string
   model: string
   apiKey: string
-  timeoutSeconds: number
 }
 
-export const providers = [
-  { id: 'demo', label: 'Демо-режим', endpoint: '' },
-  { id: 'routerai', label: 'RouterAI', endpoint: 'https://routerai.ru/api/v1' },
-  { id: 'yandex', label: 'Yandex AI Studio', endpoint: 'https://ai.api.cloud.yandex.net/v1' },
-  { id: 'compatible', label: 'Свой OpenAI-совместимый API', endpoint: '' },
-]
-
-export const initialSettings: AiSettings = { provider: 'demo', endpoint: '', model: '', apiKey: '', timeoutSeconds: 30 }
+export const initialSettings: AiSettings = { model: 'z-ai/glm-5.3-flash', apiKey: '' }
 
 export const callDate = new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -69,7 +60,7 @@ export function timecode(seconds: number) {
   return `${minutes >= 60 ? `${Math.floor(minutes / 60)}:` : ''}${two(minutes % 60)}:${two(total % 60)}`
 }
 
-export async function askAboutCall(call: CallRecord, question: string, _settings: AiSettings) {
+export async function askAboutCall(call: CallRecord, question: string) {
   if (call.analysis.status !== 'ready') {
     if (call.transcript?.length) return 'Подключите LLM в технических настройках, чтобы задать вопрос по записи.'
     return 'Для ответа по этой записи нужна расшифровка. Сейчас можно попробовать чат на демонстрационном звонке.'
@@ -78,7 +69,7 @@ export async function askAboutCall(call: CallRecord, question: string, _settings
   const { summary, findings } = call.analysis.result
   if (/кратк|итог|суть|перескаж/i.test(question)) return summary
   if (/улучш|ответить|порекомендуй|совет/i.test(question)) {
-    return 'Попросите клиента уточнить, какие устройства теряют связь. Затем согласуйте время следующего контакта и повторите его перед завершением разговора.'
+    return findings.length ? findings.map(item => `${timecode(item.at)} · ${item.detail}`).join('\n\n') : 'Откройте расшифровку и выберите эпизод для разбора.'
   }
   if (/ошиб|наруш|замечан|проблем|момент/i.test(question)) {
     return findings.map(({ at, title, detail }) => `${timecode(at)} · ${title}. ${detail}`).join('\n\n')

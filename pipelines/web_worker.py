@@ -114,27 +114,32 @@ def localized_turns(result: dict, duration: float) -> list[dict]:
 
 @lru_cache(maxsize=1)
 def emotion_classifier(model: str):
-    from transformers import pipeline
+    from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
 
-    return pipeline("audio-classification", model=model, device=-1, model_kwargs={"local_files_only": True})
+    features = AutoFeatureExtractor.from_pretrained(model, local_files_only=True)
+    classifier = AutoModelForAudioClassification.from_pretrained(model, local_files_only=True).eval()
+    return features, classifier
 
 
 def add_audio_votes(source: Path, turns: list[dict], model: str, left_role: str | None = None) -> None:
     import numpy as np
+    import torch
 
     from core.block1 import _decode
     from experiments.block2.core import audio_vote
 
     pcm, _, _ = _decode(source, "separate")
     channels = np.frombuffer(pcm, dtype="<i2").reshape(-1, 2).T.astype(np.float32) / 32768.0
-    classifier = emotion_classifier(model)
+    features, classifier = emotion_classifier(model)
     for turn in turns:
         channel = (int(turn["speaker"] != ROLE_NAMES[left_role]) if left_role is not None
                    else int(turn["channel"][-1]))
         clip = channels[channel, round(turn["at"] * 16000):round(turn["end"] * 16000)]
         if len(clip) >= 400:
-            scores = classifier({"array": clip, "sampling_rate": 16000}, top_k=None)
-            turn["audio_vote"] = audio_vote({row["label"]: row["score"] for row in scores})
+            inputs = features(clip, sampling_rate=16000, return_tensors="pt")
+            with torch.inference_mode():
+                scores = classifier(**inputs).logits[0].softmax(dim=-1).tolist()
+            turn["audio_vote"] = audio_vote({classifier.config.id2label[index]: score for index, score in enumerate(scores)})
 
 
 def transcribe(source: Path, duration: float) -> list[dict]:
@@ -153,7 +158,10 @@ def transcribe(source: Path, duration: float) -> list[dict]:
     if not turns:
         raise RuntimeError("В записи не найдена речь.")
     if mode == "separate" and (model := os.getenv("EMOTION_AUDIO_MODEL")):
-        add_audio_votes(source, turns, model)
+        try:
+            add_audio_votes(source, turns, model)
+        except (RuntimeError, ValueError, OSError, ImportError) as error:
+            print(f"Acoustic analysis unavailable: {type(error).__name__}", flush=True)
     return turns
 
 
@@ -181,7 +189,7 @@ def process(backend, key: str, recording_id: str, workspace: str | None, snapsho
     current = state.get("status")
     has_key = bool(os.getenv("ROUTERAI_API_KEY", "").strip())
     public = recording_id in PUBLIC_RECORDING_IDS
-    if (current == "ready" and not (public and reanalyze_public and has_key)) or (current == "awaiting_ai" and not has_key):
+    if current == "deleted" or (current == "ready" and not (public and reanalyze_public and has_key)) or (current == "awaiting_ai" and not has_key):
         return "unchanged"
     if current in {"failed", "awaiting_roles"} and not retry and not (has_key and state.get("retryWithKey")):
         return "unchanged"

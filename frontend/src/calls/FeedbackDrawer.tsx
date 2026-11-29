@@ -130,11 +130,11 @@ export function FeedbackDrawer({ open, call, workspace, draft, mail, busy, onClo
             </label>
           )}
           <label className="grid gap-2 text-sm font-semibold">Тема письма
-            <Input maxLength={180} value={draft.subject} disabled={busy} onChange={event => onChange({ ...draft, subject: event.currentTarget.value })} />
+            <Input maxLength={180} value={draft.subject.replaceAll('*', '')} disabled={busy} onChange={event => onChange({ ...draft, subject: event.currentTarget.value.replaceAll('*', '') })} />
           </label>
           <label className="grid gap-2 text-sm font-semibold">Короткое сообщение
-            <Textarea rows={2} maxLength={500} value={draft.mailNote} disabled={busy}
-              onChange={event => onChange({ ...draft, mailNote: event.currentTarget.value })} />
+            <Textarea rows={2} maxLength={500} value={draft.mailNote.replaceAll('*', '')} disabled={busy}
+              onChange={event => onChange({ ...draft, mailNote: event.currentTarget.value.replaceAll('*', '') })} />
           </label>
           <p className="text-sm text-muted">Подпись добавится при отправке. Разбор будет во вложении PDF.</p>
           <div className="flex flex-wrap items-center gap-2">

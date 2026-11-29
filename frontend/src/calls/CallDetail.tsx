@@ -1,4 +1,4 @@
-import { ArrowLeft, AudioLines, CircleAlert, FileText, Highlighter, MessageSquare, Sparkles } from 'lucide-react'
+import { ArrowLeft, AudioLines, CircleAlert, FileText, Highlighter, MessageSquare, Sparkles, Trash2 } from 'lucide-react'
 import { useImperativeHandle, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { Badge, Button, Card, EmptyState } from '../components/ui'
@@ -212,8 +212,8 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
 
 export type CallPlayback = { jump: (at: number) => void }
 
-export function CallDetail({ call, onChat, playback, managerPanel, annotations }: {
-  call: CallRecord; onChat: () => void; playback?: Ref<CallPlayback>; managerPanel?: ReactNode; annotations?: AnnotationControls
+export function CallDetail({ call, onChat, onDelete, playback, managerPanel, annotations }: {
+  call: CallRecord; onChat: () => void; onDelete?: () => void; playback?: Ref<CallPlayback>; managerPanel?: ReactNode; annotations?: AnnotationControls
 }) {
   const audio = useRef<HTMLAudioElement>(null)
   const [position, setPosition] = useState(0)
@@ -241,9 +241,14 @@ export function CallDetail({ call, onChat, playback, managerPanel, annotations }
             {call.demo ? <Badge variant="info">Демо-звонок</Badge> : <Badge variant="neutral">{call.converted ? 'WAV → MP3' : 'MP3'}</Badge>}
           </div>
         </div>
-        <Button variant="outline" className="chat-trigger" onClick={onChat} aria-haspopup="dialog" aria-label="Чат по звонку">
-          <MessageSquare className="size-4 text-brand-ink" aria-hidden="true" /> Чат
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" className="chat-trigger" onClick={onChat} aria-haspopup="dialog" aria-label="Чат по звонку">
+            <MessageSquare className="size-4 text-brand-ink" aria-hidden="true" /> Чат
+          </Button>
+          {onDelete && <Button variant="outline" onClick={onDelete} aria-haspopup="dialog" aria-label="Удалить запись">
+            <Trash2 className="size-4 text-error" aria-hidden="true" /> Удалить
+          </Button>}
+        </div>
       </div>
       <CallPlayer call={call} audio={audio} position={position} onPosition={setPosition} error={error} onError={setError} />
       {managerPanel && (call.processingMessage || ['queued', 'transcribing', 'analyzing'].includes(call.processingStage ?? '')) &&

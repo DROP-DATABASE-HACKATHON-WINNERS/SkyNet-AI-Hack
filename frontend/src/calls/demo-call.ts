@@ -6,8 +6,8 @@ export const demoCall: CallRecord = {
   title: 'Интернет периодически пропадает',
   date: '2026-11-28T11:24:00+03:00',
   fileName: 'demo-call.mp3',
-  audio: `${import.meta.env.BASE_URL}demo-call.mp3`,
-  duration: 28.74,
+  audio: `${import.meta.env.BASE_URL}demo-call.mp3?v=${demo.version}`,
+  duration: demo.duration,
   operatorName: 'Ирина (демо)',
   demo: true,
   analysis: {

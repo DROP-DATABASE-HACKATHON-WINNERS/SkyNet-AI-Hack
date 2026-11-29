@@ -20,8 +20,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
 from core.connectors import S3Connector
-from core.review_store import Catalogue, public_review_metadata, read_catalogue
-from core.web_processing import read_processing
+from core.review_store import Catalogue, public_review_metadata, read_catalogue, update_catalogue
+from core.review_provider import provider_status
+from core.web_processing import read_processing, write_processing
 
 router = APIRouter(prefix="/api/calls", tags=["recordings"])
 logger = logging.getLogger(__name__)
@@ -179,18 +180,27 @@ def descriptor(recording_id: str, details: dict) -> dict:
         "audio": f"/api/calls/{recording_id}/audio", "converted": meta.get("converted") == "1",
         "analysis": {"status": "processing" if meta.get("automation") == "1" else "unavailable"},
         "processingStage": "queued" if meta.get("automation") == "1" else None,
+        "canDelete": recording_id not in PUBLIC_RECORDING_IDS,
     }
 
 
 def recording_transcript(
     backend: S3Connector, recording_id: str, duration: float, *, manager: bool = False, workspace: str | None = None
 ) -> list[PublishedPhrase] | None:
+    if recording_id in PUBLIC_RECORDING_IDS and manager and workspace:
+        original = _read_transcript(backend, f"skynet-ai-hack/features/transcripts/workspaces/{workspace}/", recording_id, duration)
+        if original is not None:
+            return original
     if recording_id in PUBLIC_RECORDING_IDS:
         prefix = TRANSCRIPT_PREFIX
     elif manager:
         prefix = f"skynet-ai-hack/features/transcripts/workspaces/{workspace}/" if workspace else PRIVATE_TRANSCRIPT_PREFIX
     else:
         return None
+    return _read_transcript(backend, prefix, recording_id, duration)
+
+
+def _read_transcript(backend: S3Connector, prefix: str, recording_id: str, duration: float) -> list[PublishedPhrase] | None:
     try:
         result = backend.client.get_object(Bucket=backend.bucket, Key=f"{prefix}{recording_id}.json")
         body = result["Body"]
@@ -243,8 +253,10 @@ def describe_recordings(
 def get_access(request: Request, response: Response):
     response.headers.update(NO_CACHE)
     secret = access_secret()
-    return {"configured": bool(secret), "unlocked": bool(unlocked(request, secret) or browser_workspace(request, secret)),
-            "shared": unlocked(request, secret),
+    shared = unlocked(request, secret)
+    workspace = browser_workspace(request, secret)
+    return {"configured": bool(secret), "unlocked": bool(shared or workspace),
+            "shared": shared, "serverAI": provider_status(None if shared else workspace) if shared or workspace else None,
             "publicAvailable": public_recordings_available()}
 
 
@@ -259,6 +271,7 @@ def open_workspace(request: Request, response: Response):
                             path="/api", max_age=WORKSPACE_SECONDS)
         response.headers.update(NO_CACHE)
         return {"configured": True, "unlocked": True, "shared": False, "workspaceId": workspace,
+                "serverAI": provider_status(workspace),
                 "publicAvailable": public_recordings_available()}
     return get_access(request, response)
 
@@ -401,6 +414,34 @@ def get_call(recording_id: str, request: Request, response: Response):
             elif state.get("status") in {"transcribing", "analyzing", "ready"}:
                 record["analysis"] = {"status": "processing"}
     return record
+
+
+@router.delete("/{recording_id}")
+def delete_call(recording_id: str, workspace: str | None = Depends(require_workspace)):
+    if recording_id == "demo" or recording_id in PUBLIC_RECORDING_IDS:
+        raise HTTPException(403, "Общие демозаписи защищены от удаления.", headers=NO_CACHE)
+    backend = storage()
+    key = object_key(recording_id, workspace)
+    try:
+        backend.client.head_object(Bucket=backend.bucket, Key=key)
+        state, version = read_processing(backend, recording_id, workspace)
+        if state.get("status") in {"transcribing", "analyzing"} and time.time() - state.get("updated", 0) < 7200:
+            raise HTTPException(409, "Дождитесь завершения обработки записи.", headers=NO_CACHE)
+        review = read_catalogue(backend, workspace)[0].reviews.get(recording_id)
+        if review and review.delivery == "sending":
+            raise HTTPException(409, "Дождитесь завершения отправки письма.", headers=NO_CACHE)
+        if state.get("status") != "deleted":
+            write_processing(backend, recording_id, workspace, version, status="deleted")
+        prefix = f"skynet-ai-hack/features/transcripts/workspaces/{workspace}/" if workspace else PRIVATE_TRANSCRIPT_PREFIX
+        backend.client.delete_object(Bucket=backend.bucket, Key=f"{prefix}{recording_id}.json")
+        if review:
+            update_catalogue(backend, lambda catalogue: catalogue.reviews.pop(recording_id, None), workspace)
+        backend.client.delete_object(Bucket=backend.bucket, Key=key)
+    except (BotoCoreError, ClientError) as error:
+        if isinstance(error, ClientError) and error.response.get("Error", {}).get("Code") in {"409", "412", "PreconditionFailed", "ConditionalRequestConflict"}:
+            raise HTTPException(409, "Состояние записи изменилось. Повторите действие.", headers=NO_CACHE) from error
+        raise s3_error(error) from error
+    return {"deleted": True}
 
 
 @router.get("/{recording_id}/audio")

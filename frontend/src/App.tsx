@@ -1,7 +1,7 @@
-import { AudioLines, Headphones, Settings } from 'lucide-react'
+import { AudioLines, Headphones, Settings, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
-import { Button, EmptyState, FileDropzone, Masthead, Modal } from './components/ui'
+import { Button, EmptyState, FileDropzone, Masthead, Modal, Textarea } from './components/ui'
 import { MAX_AUDIO_BYTES, prepareRecording } from './calls/audio'
 import { initialSettings } from './calls/call-data'
 import type { CallRecord } from './calls/call-data'
@@ -11,7 +11,7 @@ import { CallChat, SettingsDialog } from './calls/CallDialogs'
 import type { ChatMessage } from './calls/CallDialogs'
 import { demoCall } from './calls/demo-call'
 import { CallLibrary, initialLibraryView } from './calls/CallLibrary'
-import { getRecording, listRecordings, openRecordingsWorkspace, storeRecording } from './calls/recordings-api'
+import { deleteRecording, getRecording, listRecordings, openRecordingsWorkspace, storeRecording } from './calls/recordings-api'
 import type { RecordingsAccess } from './calls/recordings-api'
 import { ManagerPanel, OperatorImportDialog } from './calls/ManagerPanel'
 import { FeedbackDrawer, feedbackErrors } from './calls/FeedbackDrawer'
@@ -75,7 +75,9 @@ export default function App() {
   const [libraryView, setLibraryView] = useState(initialLibraryView)
   const [settings, setSettings] = useState(initialSettings)
   const [mail, setMail] = useState(readMailSettings)
-  const [dialog, setDialog] = useState<'settings' | 'feedback-settings' | 'feedback' | 'upload' | 'chat' | 'operators' | null>(null)
+  const [dialog, setDialog] = useState<'settings' | 'feedback-settings' | 'feedback' | 'upload' | 'chat' | 'operators' | 'summary' | 'delete' | null>(null)
+  const [summaryFeedback, setSummaryFeedback] = useState('')
+  const [actionError, setActionError] = useState('')
   const [chats, setChats] = useState<Record<string, ChatMessage[]>>({})
   const [access, setAccess] = useState<RecordingsAccess | null>(null)
   const [storageError, setStorageError] = useState('')
@@ -91,9 +93,9 @@ export default function App() {
   const call = calls.find(({ id }) => id === routeId)
   const managedCallId = access?.unlocked && call ? call.id : undefined
   const manager = reviewState?.id === managedCallId ? reviewState : null
-  const routerCredentials = settings.provider === 'routerai' && settings.model.trim() && settings.apiKey.trim()
+  const routerCredentials = settings.model.trim() && settings.apiKey.trim()
     ? { model: settings.model.trim(), apiKey: settings.apiKey.trim() } : undefined
-  const aiConfigured = Boolean(manager?.workspace.aiConfigured || routerCredentials)
+  const aiConfigured = Boolean(manager?.workspace.aiConfigured || access?.serverAI?.state === 'ready' || routerCredentials)
   const canReadRecordings = access?.unlocked || access?.publicAvailable
 
   useEffect(() => {
@@ -239,15 +241,51 @@ export default function App() {
     }
   }
 
-  async function updateReview(action: 'save' | 'send' | 'review' | 'summary' | 'corrections' | 'feedback', includeAudio = true) {
+  function openSummary(feedback = '') {
+    setSummaryFeedback(feedback)
+    setActionError('')
+    setDialog('summary')
+  }
+
+  async function regenerateSummary() {
+    if (!manager || reviewBusy || !summaryFeedback.trim()) return
+    setReviewBusy(true)
+    setActionError('')
+    try {
+      await runReviewChat('summary', summaryFeedback.trim(), [], true)
+      setDialog(null)
+      toast.success('Резюме с учётом комментария сохранено')
+    } catch (problem) {
+      setActionError(problem instanceof Error ? problem.message : 'Не удалось обновить резюме.')
+    } finally {
+      setReviewBusy(false)
+    }
+  }
+
+  async function removeRecording() {
+    if (!call?.canDelete || reviewBusy) return
+    setReviewBusy(true)
+    setActionError('')
+    try {
+      await deleteRecording(call.id)
+      setCalls(current => current.filter(item => item.id !== call.id))
+      setChats(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== call.id)))
+      setDialog(null)
+      navigateTo('/calls')
+      toast.success('Запись удалена')
+    } catch (problem) {
+      setActionError(problem instanceof Error ? problem.message : 'Не удалось удалить запись.')
+    } finally {
+      setReviewBusy(false)
+    }
+  }
+
+  async function updateReview(action: 'save' | 'send' | 'review' | 'corrections' | 'feedback', includeAudio = true) {
     if (!manager || reviewBusy) return
     setReviewBusy(true)
     try {
       if (action === 'review') {
         await runReviewChat('review', 'Найди ошибки и упущенные возможности по записи.', [])
-      } else if (action === 'summary') {
-        await runReviewChat('summary', 'Обнови резюме разговора с учётом сохранённых правок к разметке.', [], true)
-        toast.success('Резюме обновлено и сохранено')
       } else if (action === 'corrections') {
         await runReviewChat('corrections', 'Предложи исправленную реплику для каждой активной ошибки.', [])
       } else if (action === 'feedback') {
@@ -301,12 +339,14 @@ export default function App() {
           onMore={cursor && access?.unlocked ? () => void loadCatalog(cursor) : undefined}
           loading={loadingCatalog} notice={storageError || (access && !access.configured && !access.publicAvailable ? 'Хранилище записей ещё не настроено. Доступен демонстрационный звонок.' : undefined)} /> :
           call ? <CallDetail key={call.id} call={call} playback={playback} onChat={() => setDialog('chat')}
+            onDelete={call.canDelete && access?.unlocked ? () => { setActionError(''); setDialog('delete') } : undefined}
             annotations={manager ? { review: manager.workspace.review, busy: reviewBusy, edit: editAnnotations } : undefined}
             managerPanel={manager ? <ManagerPanel workspace={{ ...manager.workspace, aiConfigured }} draft={manager.draft} busy={reviewBusy}
               hasTranscript={Boolean(call.transcript?.length || call.demo)} onJump={at => playback.current?.jump(at)}
+              transcript={call.transcript ?? (call.analysis.status === 'ready' ? call.analysis.result.transcript : null)}
               onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
               onSave={() => void updateReview('save')} onReview={() => void updateReview('review')} onWrite={openFeedback}
-              onRegenerateSummary={() => void updateReview('summary')} /> : undefined} /> : (
+              onRegenerateSummary={() => openSummary()} /> : undefined} /> : (
             <div className="space-y-4">
               <EmptyState icon={Headphones} title={route.page === 'call' && !recordError && (!access || canReadRecordings) ? 'Загружаем звонок…' : 'Звонок недоступен'} description={recordError || storageError || undefined} />
               <RouteLink href="/calls" className="call-breadcrumb">Вернуться в журнал</RouteLink>
@@ -315,6 +355,26 @@ export default function App() {
       </main>
       {dialog === 'upload' && <UploadDialog open onClose={() => setDialog(null)} onAdd={addRecording} />}
       {dialog === 'operators' && <OperatorImportDialog onClose={() => setDialog(null)} onImported={() => { setDialog(null); toast.success('Операторы загружены'); void loadCatalog() }} />}
+      {dialog === 'summary' && <Modal open title="Перегенерировать резюме" onClose={() => { if (!reviewBusy) setDialog(null) }}>
+        <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void regenerateSummary() }}>
+          <label className="grid gap-2 text-sm font-semibold">Комментарий руководителя
+            <Textarea value={summaryFeedback} rows={4} maxLength={1600} required disabled={reviewBusy}
+              placeholder="Что исправить, уточнить или выделить в резюме?" onChange={event => setSummaryFeedback(event.currentTarget.value)} />
+          </label>
+          {actionError && <p className="text-sm text-error" role="alert">{actionError}</p>}
+          <Button type="submit" loading={reviewBusy} disabled={!summaryFeedback.trim()}>Обновить резюме</Button>
+        </form>
+      </Modal>}
+      {dialog === 'delete' && call && <Modal open title="Удалить запись?" onClose={() => { if (!reviewBusy) setDialog(null) }}>
+        <div className="grid gap-4">
+          <p>Запись «{call.title}», её расшифровка и разбор будут удалены.</p>
+          {actionError && <p className="text-sm text-error" role="alert">{actionError}</p>}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={reviewBusy} onClick={() => setDialog(null)}>Отмена</Button>
+            <Button loading={reviewBusy} onClick={() => void removeRecording()}><Trash2 className="size-4" /> Удалить запись</Button>
+          </div>
+        </div>
+      </Modal>}
       {call && manager && (dialog === 'feedback' || dialog === 'feedback-settings') && <FeedbackDrawer key={`feedback:${call.id}`}
         open={dialog === 'feedback'} call={call}
         workspace={{ ...manager.workspace, aiConfigured }} draft={manager.draft} mail={mail} busy={reviewBusy}
@@ -322,7 +382,7 @@ export default function App() {
         onChange={draft => setReviewState(current => current?.id === call.id ? { ...current, draft } : current)}
         onJump={at => playback.current?.jump(at)} onSave={() => void updateReview('save')} onSend={includeAudio => void updateReview('send', includeAudio)}
         onCorrections={() => void updateReview('corrections')} onGenerate={() => void updateReview('feedback')} />}
-      <SettingsDialog open={dialog === 'settings' || dialog === 'feedback-settings'} settings={settings} mail={mail} workspaceId={access?.workspaceId}
+      <SettingsDialog open={dialog === 'settings' || dialog === 'feedback-settings'} settings={settings} mail={mail} workspaceId={access?.workspaceId} serverAI={access?.serverAI}
         onClose={() => setDialog(dialog === 'feedback-settings' ? 'feedback' : null)} onSaveMail={next => {
         setMail(next)
         try { rememberMailSettings(next) }
@@ -333,8 +393,9 @@ export default function App() {
         setDialog(dialog === 'feedback-settings' ? 'feedback' : null)
         toast.success('Настройки сохранены для этой сессии')
       }} />
-      {call && <CallChat key={`chat:${call.id}`} open={dialog === 'chat'} call={call} settings={settings} messages={chats[call.id] ?? []}
-        onAction={manager && (!call.demo || aiConfigured) ? runReviewChat : undefined}
+      {call && <CallChat key={`chat:${call.id}`} open={dialog === 'chat'} call={call} messages={chats[call.id] ?? []}
+        onAction={manager && aiConfigured && (call.demo || call.transcript?.length) ? runReviewChat : undefined}
+        onSummary={openSummary}
         annotationCount={manager ? manager.workspace.review.marks.length + manager.workspace.review.dismissedFindings.length : 0}
         onClose={() => setDialog(null)} onAppend={(message) => setChats((current) => ({ ...current, [call.id]: [...(current[call.id] ?? []), message] }))}
       />}
