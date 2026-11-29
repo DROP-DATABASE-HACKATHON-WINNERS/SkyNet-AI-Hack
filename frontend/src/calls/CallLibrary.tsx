@@ -1,5 +1,6 @@
-import { ChevronLeft, ChevronRight, Headphones, LockKeyhole, Plus, Search } from 'lucide-react'
+import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Folder, Headphones, Plus, Search, Users } from 'lucide-react'
 import { useMemo } from 'react'
+import type { ReactNode } from 'react'
 import { Badge, Button, Card, EmptyState, Input, Select } from '../components/ui'
 import { callPath, RouteLink } from '../routes'
 import { callDate, timecode } from './call-data'
@@ -9,37 +10,85 @@ const pageSize = 15
 const statuses = {
   ready: { label: 'Разобран', tone: 'success' },
   processing: { label: 'Анализируется', tone: 'info' },
-  unavailable: { label: 'Без анализа', tone: 'neutral' },
+  unavailable: { label: 'Без оценки', tone: 'neutral' },
   error: { label: 'Ошибка анализа', tone: 'error' },
 } as const
 
-export type LibraryView = { query: string; status: string; page: number }
-export const initialLibraryView: LibraryView = { query: '', status: 'all', page: 1 }
+export type LibraryView = { query: string; status: string; page: number; mode: 'all' | 'operators' }
+export const initialLibraryView: LibraryView = { query: '', status: 'all', page: 1, mode: 'all' }
 
-export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onMore, loading, notice }: {
+function analysisStatus(call: CallRecord) {
+  return call.priorityScore == null ? call.analysis.status : 'ready'
+}
+
+function CallRows({ calls }: { calls: CallRecord[] }) {
+  return <ul className="call-list">
+    {calls.map((call) => (
+      <li key={call.id}>
+        <RouteLink href={callPath(call.id)} className="call-link">
+          <span className="call-link-icon"><Headphones className="size-5" aria-hidden="true" /></span>
+          <span className="min-w-0 flex-1">
+            <span className="block break-words font-bold">{call.title}</span>
+            <span className="call-link-meta">
+              <span>{call.operatorName || 'Оператор не назначен'}</span><span aria-hidden="true">·</span>
+              <time dateTime={call.date}>{callDate.format(new Date(call.date))}</time>
+              <span aria-hidden="true">·</span><span aria-label={`Длительность ${timecode(call.duration)}`}>{timecode(call.duration)}</span>
+              {call.demo && <><span aria-hidden="true">·</span><span>Демо</span></>}
+            </span>
+          </span>
+          <Badge variant={call.priorityScore == null ? statuses[call.analysis.status].tone : call.priorityScore >= 50 ? 'error' : call.priorityScore > 0 ? 'warning' : 'success'}>
+            {call.priorityScore == null ? statuses[call.analysis.status].label : `Критичность ${call.priorityScore} из 100`}
+          </Badge>
+          <ChevronRight className="call-link-arrow size-4" aria-hidden="true" />
+        </RouteLink>
+      </li>
+    ))}
+  </ul>
+}
+
+export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onMore, loading, notice, serverFolders }: {
   calls: CallRecord[]; view: LibraryView; onViewChange: (view: LibraryView) => void
-  onUpload?: () => void; onUnlock?: () => void; onMore?: () => void; loading: boolean; notice?: string
+  onUpload?: () => void; onImport?: () => void; onMore?: () => void; loading: boolean; notice?: string
+  serverFolders?: ReactNode
 }) {
-  const { query, status } = view
+  const { query, status, mode } = view
   const filtered = useMemo(() => {
     const search = query.trim().normalize().toLocaleLowerCase('ru')
-    return calls.filter((call) => (status === 'all' || call.analysis.status === status)
-      && `${call.title} ${call.fileName}`.normalize().toLocaleLowerCase('ru').includes(search))
+    return calls.filter((call) => (status === 'all' || analysisStatus(call) === status)
+      && `${call.title} ${call.fileName} ${call.operatorName ?? ''}`.normalize().toLocaleLowerCase('ru').includes(search))
+      .sort((a, b) => (b.priorityScore ?? -1) - (a.priorityScore ?? -1) || b.date.localeCompare(a.date))
   }, [calls, query, status])
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const groups = useMemo(() => {
+    const folders = new Map<string, { key: string; name: string; operatorId?: string | null; calls: CallRecord[] }>()
+    for (const call of filtered) {
+      const key = call.operatorId || call.operatorName || 'unassigned'
+      const folder = folders.get(key)
+      if (folder) folder.calls.push(call)
+      else folders.set(key, { key, name: call.operatorName || 'Оператор не назначен', operatorId: call.operatorId, calls: [call] })
+    }
+    return [...folders.values()]
+  }, [filtered])
+  const total = mode === 'operators' ? groups.length : filtered.length
+  const pageCount = Math.max(1, Math.ceil(total / pageSize))
   const page = Math.min(view.page, pageCount)
   const start = (page - 1) * pageSize
-  const visible = filtered.slice(start, start + pageSize)
+  const end = Math.min(start + pageSize, total)
 
   return (
     <section className="call-library" aria-labelledby="call-library-title">
       <header className="library-head">
         <h1 id="call-library-title">Журнал звонков</h1>
-        {onUpload && <Button onClick={onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>}
-        {onUnlock && <Button variant="outline" onClick={onUnlock} aria-haspopup="dialog"><LockKeyhole className="size-4" aria-hidden="true" /> Войти для загрузки</Button>}
+        <div className="flex flex-wrap gap-2">
+          {onImport && <Button variant="outline" onClick={onImport} aria-haspopup="dialog"><Users className="size-4" aria-hidden="true" /> Загрузить операторов</Button>}
+          {onUpload && <Button onClick={onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>}
+        </div>
       </header>
       {notice && <p className="text-sm text-muted" role="status">{notice}</p>}
       <Card className="library-card" aria-label="Записи звонков">
+        <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Вид журнала">
+          <Button size="sm" variant={mode === 'all' ? 'primary' : 'outline'} aria-pressed={mode === 'all'} onClick={() => onViewChange({ ...view, mode: 'all', page: 1 })}>Все звонки</Button>
+          <Button size="sm" variant={mode === 'operators' ? 'primary' : 'outline'} aria-pressed={mode === 'operators'} onClick={() => onViewChange({ ...view, mode: 'operators', page: 1 })}>По операторам</Button>
+        </div>
         <div className="library-toolbar">
           <div className="library-search">
             <Search aria-hidden="true" className="size-4" />
@@ -50,31 +99,24 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onM
             {Object.entries(statuses).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
           </Select>
         </div>
-        {visible.length ? (
-          <ul className="call-list">
-            {visible.map((call) => (
-              <li key={call.id}>
-                <RouteLink href={callPath(call.id)} className="call-link">
-                  <span className="call-link-icon"><Headphones className="size-5" aria-hidden="true" /></span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block break-words font-bold">{call.title}</span>
-                    <span className="call-link-meta">
-                      <time dateTime={call.date}>{callDate.format(new Date(call.date))}</time>
-                      <span aria-hidden="true">·</span><span aria-label={`Длительность ${timecode(call.duration)}`}>{timecode(call.duration)}</span>
-                      {call.demo && <><span aria-hidden="true">·</span><span>Демо</span></>}
-                    </span>
-                  </span>
-                  <Badge variant={statuses[call.analysis.status].tone}>{statuses[call.analysis.status].label}</Badge>
-                  <ChevronRight className="call-link-arrow size-4" aria-hidden="true" />
-                </RouteLink>
-              </li>
-            ))}
-          </ul>
+        <p className="mb-3 flex items-center gap-2 text-sm text-muted">
+          <ArrowDownWideNarrow aria-hidden="true" className="size-4 shrink-0" />
+          {mode === 'operators' ? serverFolders ? 'Серверные папки операторов' : 'Только доступные и уже загруженные записи · не полный серверный каталог' : 'По критичности доступных результатов; поиск по загруженным страницам'}
+        </p>
+        {mode === 'operators' && serverFolders ? serverFolders : total ? (
+          mode === 'all' ? <CallRows calls={filtered.slice(start, end)} /> : <div className="operator-folders">
+            {groups.slice(start, end).map((group) => <details key={group.key} className="operator-folder">
+              <summary><Folder aria-hidden="true" className="size-4 text-brand-ink" /><span>{group.name}{group.operatorId && <span className="text-sm text-muted"> · ID: {group.operatorId}</span>}</span><Badge>{group.calls.length}</Badge>
+                {group.calls[0].priorityScore != null && <Badge variant="warning">Макс. {group.calls[0].priorityScore} из 100</Badge>}
+              </summary>
+              <CallRows calls={group.calls} />
+            </details>)}
+          </div>
         ) : (
           <EmptyState icon={Search} title="Звонки не найдены" description="Попробуйте изменить запрос или выбрать другой статус." />
         )}
-        <footer className="library-footer">
-          <span role="status" className="text-sm text-muted">{visible.length ? `${start + 1}–${start + visible.length} из ${filtered.length}` : 'Найдено: 0'}</span>
+        {!(mode === 'operators' && serverFolders) && <footer className="library-footer">
+          <span role="status" className="text-sm text-muted">{total ? `${start + 1}–${end} из ${total}` : 'Найдено: 0'}</span>
           {pageCount > 1 && (
             <nav aria-label="Страницы журнала" className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" aria-label="Предыдущая страница" disabled={page === 1} onClick={() => onViewChange({ ...view, page: page - 1 })}><ChevronLeft className="size-4" aria-hidden="true" /></Button>
@@ -83,7 +125,7 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onUnlock, onM
             </nav>
           )}
           {onMore && <Button variant="outline" size="sm" loading={loading} onClick={onMore}>Загрузить больше записей</Button>}
-        </footer>
+        </footer>}
       </Card>
     </section>
   )

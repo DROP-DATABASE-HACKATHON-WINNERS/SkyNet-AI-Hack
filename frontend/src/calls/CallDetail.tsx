@@ -1,9 +1,11 @@
-import { ArrowLeft, AudioLines, CircleAlert, FileText, MessageSquare, Sparkles } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { ArrowLeft, AudioLines, CircleAlert, FileText, Highlighter, MessageSquare, Sparkles } from 'lucide-react'
+import { useImperativeHandle, useRef, useState } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { Badge, Button, Card, EmptyState } from '../components/ui'
 import { CallPlayer } from './CallPlayer'
 import { callDate, timecode } from './call-data'
 import type { AnalysisState, CallRecord, Utterance } from './call-data'
+import type { AnnotationEdit, Review, TranscriptRange } from './review-api'
 import { RouteLink } from '../routes'
 
 function IssueSummary({ analysis, onJump }: { analysis: AnalysisState; onJump: (time: number) => void }) {
@@ -43,52 +45,145 @@ function IssueSummary({ analysis, onJump }: { analysis: AnalysisState; onJump: (
 }
 
 function groupTurns(transcript: Utterance[]) {
-  const turns: Utterance[][] = []
-  for (const phrase of transcript) {
+  const turns: (Utterance & { index: number })[][] = []
+  for (const [index, phrase] of transcript.entries()) {
     const turn = turns.at(-1)
     const previous = turn?.at(-1)
-    if (previous?.speaker === phrase.speaker && phrase.at - previous.end <= 2) turn?.push(phrase)
-    else turns.push([phrase])
+    if (previous?.speaker === phrase.speaker && phrase.at - previous.end <= 2) turn?.push({ ...phrase, index })
+    else turns.push([{ ...phrase, index }])
   }
   return turns
 }
 
-function Transcript({ analysis, position, onJump }: { analysis: AnalysisState; position: number; onJump: (time: number) => void }) {
+function selectionRanges(container: HTMLElement): TranscriptRange[] {
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || selection.isCollapsed) return []
+  const range = selection.getRangeAt(0)
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return []
+  return Array.from(container.querySelectorAll<HTMLElement>('[data-phrase]')).flatMap(element => {
+    if (!range.intersectsNode(element)) return []
+    const selected = document.createRange()
+    selected.selectNodeContents(element)
+    const start = selected.cloneRange()
+    if (element.contains(range.startContainer)) start.setEnd(range.startContainer, range.startOffset)
+    else start.collapse(true)
+    if (element.contains(range.endContainer)) selected.setEnd(range.endContainer, range.endOffset)
+    const startOffset = Array.from(start.toString()).length
+    const text = selected.toString()
+    const selectedText = Array.from(text).slice(startOffset).join('')
+    return selectedText.trim() ? [{
+      phrase: Number(element.dataset.phrase), start: startOffset, end: Array.from(text).length, text: selectedText,
+    }] : []
+  })
+}
+
+function markedPhrase(text: string, ranges: TranscriptRange[]) {
+  const chars = Array.from(text)
+  const valid = ranges.filter(({ start, end, text: quote }) => chars.slice(start, end).join('') === quote)
+  const edges = [...new Set([0, chars.length, ...valid.flatMap(({ start, end }) => [start, end])])].sort((a, b) => a - b)
+  return edges.slice(0, -1).map((start, index) => {
+    const part = chars.slice(start, edges[index + 1]).join('')
+    return valid.some(range => range.start <= start && start < range.end)
+      ? <mark key={start} className="phrase-mark">{part}</mark> : part
+  })
+}
+
+type AnnotationControls = { review: Review; busy: boolean; edit: (change: AnnotationEdit) => Promise<boolean> }
+
+function Transcript({ analysis, published, operatorName, position, onJump, annotations, onChat }: {
+  analysis: AnalysisState; published?: Utterance[] | null; operatorName?: string | null; position: number
+  onJump: (time: number) => void; annotations?: AnnotationControls; onChat: () => void
+}) {
   const [showEmotions, setShowEmotions] = useState(false)
-  const transcript = analysis.status === 'ready' ? analysis.result.transcript : []
+  const [editing, setEditing] = useState(false)
+  const [selected, setSelected] = useState<TranscriptRange[]>([])
+  const prose = useRef<HTMLDivElement>(null)
+  const transcript = analysis.status === 'ready' ? analysis.result.transcript : published ?? []
+  const isEditing = Boolean(annotations && editing)
+  const { marks = [], findings = [], dismissedFindings = [] } = annotations?.review ?? {}
+  const highlights = marks.flatMap(mark => mark.ranges)
+
+  function readSelection() {
+    if (isEditing && prose.current) setSelected(selectionRanges(prose.current))
+  }
 
   return (
     <Card className="call-section" aria-labelledby="transcript-title">
       <div className="transcript-head">
         <div className="section-title"><span className="section-icon"><FileText aria-hidden="true" className="size-5" /></span><h2 id="transcript-title">Транскрипция</h2></div>
-        {transcript.length > 0 && (
-          <label className="emotion-toggle"><input type="checkbox" checked={showEmotions} onChange={(event) => setShowEmotions(event.currentTarget.checked)} /> Эмоции</label>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {transcript.some(({ emotion }) => Boolean(emotion)) && (
+            <label className="emotion-toggle"><input type="checkbox" checked={showEmotions} onChange={(event) => setShowEmotions(event.currentTarget.checked)} /> Эмоции</label>
+          )}
+          {annotations && transcript.length > 0 && <Button variant="outline" size="sm" aria-pressed={isEditing}
+            onClick={() => { setEditing(!editing); setSelected([]) }}>
+            <Highlighter className="size-4" aria-hidden="true" /> {isEditing ? 'Завершить разметку' : 'Редактировать разметку'}
+          </Button>}
+        </div>
       </div>
       {transcript.length > 0 ? (
         <>
-          <p className="text-sm text-muted">Нажмите на предложение, чтобы прослушать его с начала.</p>
-          <div className="transcript-prose">
+          {published?.length ? <p className="text-sm text-muted">Опубликованная расшифровка. Наличие персональных данных зависит от обработки на сервере.</p> : null}
+          <p className="text-sm text-muted">{isEditing
+            ? 'Выделите текст мышью и отметьте фрагмент. Снять ошибку можно рядом с замечанием.'
+            : 'Нажмите на предложение, чтобы прослушать его с начала.'}</p>
+          {isEditing && annotations && <div className="annotation-toolbar">
+            <Button size="sm" disabled={annotations.busy || !selected.length} onPointerDown={event => event.preventDefault()} onClick={async () => {
+              if (await annotations.edit({ action: 'add_mark', ranges: selected })) {
+                setSelected([])
+                window.getSelection()?.removeAllRanges()
+              }
+            }}>Отметить фрагмент</Button>
+            {(marks.length > 0 || dismissedFindings.length > 0) && <Button size="sm" variant="outline" onClick={onChat}>Обсудить разметку</Button>}
+          </div>}
+          {isEditing && annotations && (marks.length > 0 || dismissedFindings.length > 0) && <details className="annotation-saved">
+            <summary>Сохранённые правки ({marks.length + dismissedFindings.length})</summary>
+            <ul className="grid gap-2 pt-2">
+              {marks.map(mark => <li key={mark.id}>
+                <span>{mark.ranges.map(part => part.text).join(' ')}</span>
+                <Button size="sm" variant="outline" disabled={annotations.busy} onClick={() => void annotations.edit({ action: 'remove_mark', id: mark.id })}>Убрать выделение</Button>
+              </li>)}
+              {dismissedFindings.map(item => <li key={item.id}>
+                <span>Снято · {timecode(item.at)} · {item.title}</span>
+                <Button size="sm" variant="outline" disabled={annotations.busy} onClick={() => void annotations.edit({ action: 'restore_finding', id: item.id })}>Вернуть ошибку</Button>
+              </li>)}
+            </ul>
+          </details>}
+          <div className={`transcript-prose${isEditing ? ' transcript-editing' : ''}`} ref={prose} onPointerUp={readSelection} onKeyUp={readSelection}>
             {groupTurns(transcript).map((turn) => {
               const { at, speaker } = turn[0]
-              const emotions = [...new Set(turn.map(({ emotion }) => emotion))]
-              const issues = [...new Set(turn.flatMap(({ issue }) => issue ? [issue] : []))]
+              const emotions = [...new Set(turn.flatMap(({ emotion }) => emotion ? [emotion] : []))]
+              const issues = annotations ? [] : [...new Set(turn.flatMap(({ issue }) => issue ? [issue] : []))]
+              const errors = findings.filter(item => item.kind === 'error' && turn.some(phrase => phrase.index === item.phrase))
               return (
                 <div className="transcript-turn" key={at}>
                   <div className="turn-byline">
-                    <span className={speaker === 'Клиент' ? 'speaker speaker-client' : 'speaker'}>{speaker}</span>
+                    <span className={speaker === 'Клиент' ? 'speaker speaker-client' : 'speaker'}>{speaker === 'Оператор' && operatorName ? `${operatorName} · оператор` : speaker}</span>
                     <span className="turn-time">{timecode(at)}</span>
                     {showEmotions && emotions.map((emotion) => <Badge key={emotion} variant={emotion === 'напряжённо' ? 'warning' : emotion === 'спокойно' ? 'success' : 'neutral'}>{emotion}</Badge>)}
                   </div>
                   <p className="turn-text">
-                    {turn.map(({ at, end, text, issue }) => (
-                      <span key={at}>
-                        <button type="button" className={`transcript-phrase${issue ? ' phrase-issue' : ''}${position >= at && position < end ? ' phrase-active' : ''}`}
-                          onClick={() => onJump(at)} title={`${timecode(at)}${issue ? ` · ${issue}` : ''}`} aria-label={`${text} Прослушать с ${timecode(at)}`}>{text}</button>{' '}
+                    {turn.map(({ index, at, end, text, issue }) => {
+                      const problem = annotations ? errors.find(item => item.phrase === index)?.title : issue
+                      const className = `transcript-phrase${problem ? ' phrase-issue' : ''}${position >= at && position < end ? ' phrase-active' : ''}`
+                      const parts = markedPhrase(text, highlights.filter(part => part.phrase === index))
+                      return <span key={index}>
+                        {isEditing
+                          ? <span className={className} data-phrase={index}>{parts}</span>
+                          : <button type="button" className={className} onClick={() => onJump(at)}
+                            title={`${timecode(at)}${problem ? ` · ${problem}` : ''}`}
+                            aria-label={`${text} Прослушать с ${timecode(at)}`}>{parts}</button>}
+                        {' '}
                       </span>
-                    ))}
+                    })}
                   </p>
                   {issues.map((issue) => <p key={issue} className="issue-label"><CircleAlert className="size-4 shrink-0" aria-hidden="true" />{issue}</p>)}
+                  {errors.map(item => <div className="issue-label items-center" key={item.id}>
+                    <CircleAlert className="size-4 shrink-0" aria-hidden="true" />{item.title}
+                    {isEditing && annotations && <Button size="sm" variant="outline" disabled={annotations.busy}
+                      aria-label={`Снять ошибку: ${item.title}`}
+                      onClick={() => void annotations.edit({ action: 'dismiss_finding', id: item.id })}>Снять ошибку</Button>}
+                  </div>)}
                 </div>
               )
             })}
@@ -101,18 +196,25 @@ function Transcript({ analysis, position, onJump }: { analysis: AnalysisState; p
   )
 }
 
-export function CallDetail({ call, onChat }: { call: CallRecord; onChat: () => void }) {
+export type CallPlayback = { jump: (at: number) => void }
+
+export function CallDetail({ call, onChat, playback, managerPanel, annotations, workspace }: {
+  call: CallRecord; onChat: () => void; playback?: Ref<CallPlayback>; managerPanel?: ReactNode; annotations?: AnnotationControls; workspace?: ReactNode
+}) {
   const audio = useRef<HTMLAudioElement>(null)
   const [position, setPosition] = useState(0)
   const [error, setError] = useState('')
 
   function jump(seconds: number) {
+    if (!Number.isFinite(seconds) || seconds < 0) return
     const element = audio.current
     if (!element) return
     element.currentTime = Number.isFinite(element.duration) ? Math.min(element.duration, seconds) : seconds
     setPosition(seconds)
     void element.play().catch(() => setError('Не удалось воспроизвести этот фрагмент.'))
   }
+
+  useImperativeHandle(playback, () => ({ jump }))
 
   return (
     <article className="call-detail">
@@ -122,6 +224,7 @@ export function CallDetail({ call, onChat }: { call: CallRecord; onChat: () => v
           <h1>{call.title}</h1>
           <div className="call-meta">
             <time dateTime={call.date}>{callDate.format(new Date(call.date))}</time>
+            {call.operatorName && <span>{call.operatorName}</span>}
             {call.demo ? <Badge variant="info">Демо-звонок</Badge> : <Badge variant="neutral">{call.converted ? 'WAV → MP3' : 'MP3'}</Badge>}
           </div>
         </div>
@@ -130,8 +233,11 @@ export function CallDetail({ call, onChat }: { call: CallRecord; onChat: () => v
         </Button>
       </div>
       <CallPlayer call={call} audio={audio} position={position} onPosition={setPosition} error={error} onError={setError} />
-      <IssueSummary analysis={call.analysis} onJump={jump} />
-      <Transcript analysis={call.analysis} position={position} onJump={jump} />
+      {workspace || <>
+        {managerPanel || <IssueSummary analysis={call.analysis} onJump={jump} />}
+        <Transcript analysis={call.analysis} published={call.transcript} operatorName={call.operatorName} position={position}
+          onJump={jump} annotations={annotations} onChat={onChat} />
+      </>}
     </article>
   )
 }

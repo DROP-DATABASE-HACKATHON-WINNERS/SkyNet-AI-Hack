@@ -24,6 +24,12 @@
 .call-link-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .2rem; color: var(--color-muted); font-size: .8125rem; }
 .call-link-arrow { flex: none; color: var(--color-muted); }
 .library-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .65rem; padding-top: .85rem; }
+.operator-folders { display: grid; gap: .65rem; }
+.operator-folder { border: 1px solid var(--color-line); border-radius: .7rem; }
+.operator-folder summary { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .8rem; cursor: pointer; font-weight: 700; }
+.operator-folder summary::-webkit-details-marker { display: none; }
+.operator-folder[open] summary { background: var(--color-brand-soft); }
+.operator-folder .call-list { margin-inline: .65rem; border-bottom: 0; }
 .call-detail { display: grid; gap: 1.1rem; }
 .call-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .85rem 1.1rem; padding-block-end: .15rem; }
 .call-heading h1 { font: 800 clamp(1.75rem, 3.4vw, 2.85rem)/1.12 var(--font-display); letter-spacing: -.055em; overflow-wrap: anywhere; }
@@ -109,3 +115,12 @@
   .finding { flex-wrap: wrap; }
   .finding strong { display: block; }
 }
+.annotation-toolbar { position: sticky; top: .5rem; z-index: 2; display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; padding: .5rem; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: .75rem; }
+.annotation-saved { margin-block: .75rem; font-size: .875rem; }
+.annotation-saved summary { cursor: pointer; font-weight: 600; }
+.annotation-saved li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; overflow-wrap: anywhere; }
+.transcript-editing .transcript-phrase { cursor: text; user-select: text; }
+.phrase-mark { color: inherit; background: #ffedac; border-radius: .2em; }
+.workspace-evidence { scroll-margin-top: 5rem; border-radius: 0.75rem; padding: 0.75rem; }
+.workspace-evidence.evidence-focused { background: #fff4cc; box-shadow: inset 3px 0 #b58a16; }
+.workspace-evidence:focus { outline: 2px solid #355b75; outline-offset: 2px; }

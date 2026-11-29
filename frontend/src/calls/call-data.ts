@@ -6,7 +6,7 @@ export type Utterance = {
   end: number
   speaker: Speaker
   text: string
-  emotion: Emotion
+  emotion?: Emotion
   issue?: string
 }
 
@@ -32,25 +32,12 @@ export type CallRecord = {
   duration: number
   converted?: boolean
   demo?: boolean
+  transcript?: Utterance[] | null
+  operatorId?: string | null
+  operatorName?: string | null
+  priorityScore?: number | null
   analysis: AnalysisState
 }
-
-export type AiSettings = {
-  provider: string
-  endpoint: string
-  model: string
-  apiKey: string
-  timeoutSeconds: number
-}
-
-export const providers = [
-  { id: 'demo', label: 'Демо-режим', endpoint: '' },
-  { id: 'routerai', label: 'RouterAI', endpoint: 'https://routerai.ru/api/v1' },
-  { id: 'yandex', label: 'Yandex AI Studio', endpoint: 'https://ai.api.cloud.yandex.net/v1' },
-  { id: 'compatible', label: 'Свой OpenAI-совместимый API', endpoint: '' },
-]
-
-export const initialSettings: AiSettings = { provider: 'demo', endpoint: '', model: '', apiKey: '', timeoutSeconds: 30 }
 
 export const callDate = new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -63,15 +50,10 @@ export function timecode(seconds: number) {
   return `${minutes >= 60 ? `${Math.floor(minutes / 60)}:` : ''}${two(minutes % 60)}:${two(total % 60)}`
 }
 
-// Replace these adapters when the transcription, analysis and chat services are connected.
-export async function analyzeCall(_audio: Blob, _settings: AiSettings): Promise<AnalysisState> {
-  return { status: 'unavailable' }
-}
-
-export async function askAboutCall(call: CallRecord, question: string, _settings: AiSettings) {
-  if (call.analysis.status !== 'ready') {
-    return 'Для ответа по этой записи нужна расшифровка. Сейчас можно попробовать чат на демонстрационном звонке.'
-  }
+// This bounded helper never contacts a model or pretends to analyze a recording.
+// Real call chat and stage execution live in workspace-api.ts.
+export async function askAboutCall(call: CallRecord, question: string) {
+  if (!call.demo || call.analysis.status !== 'ready') return 'Локальные ответы доступны только для синтетического демо.'
 
   const { summary, findings } = call.analysis.result
   if (/кратк|итог|суть|перескаж/i.test(question)) return summary
@@ -81,5 +63,5 @@ export async function askAboutCall(call: CallRecord, question: string, _settings
   if (/ошиб|наруш|замечан|проблем|момент/i.test(question)) {
     return findings.map(({ at, title, detail }) => `${timecode(at)} · ${title}. ${detail}`).join('\n\n')
   }
-  return 'В демо доступны ответы об итогах звонка, замечаниях и вариантах ответа оператора. Для других вопросов понадобится подключение модели.'
+  return 'В локальном демо доступны готовые ответы об итогах звонка, замечаниях и вариантах ответа оператора. Это не ответ AI-сервиса.'
 }

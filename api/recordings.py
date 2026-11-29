@@ -16,6 +16,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
+from core import workspace_store
 from core.connectors import S3Connector
 
 router = APIRouter(prefix="/api/calls", tags=["recordings"])
@@ -169,8 +170,14 @@ def list_calls(request: Request, response: Response, cursor: str | None = Query(
 @router.post("", status_code=201)
 async def save_call(request: Request, response: Response,
                     x_recording_name: str = Header(max_length=1200), x_recording_duration: float = Header(gt=0),
-                    x_recording_converted: bool = Header(default=False)):
+                    x_recording_converted: bool = Header(default=False),
+                    x_operator_id: str | None = Header(default=None),
+                    x_operator_name: str | None = Header(default=None)):
     require_access(request)
+    try:
+        owner = workspace_store.operator_headers(x_operator_id, x_operator_name)
+    except ValueError as error:
+        raise HTTPException(422, "Укажите корректную пару идентификатора и имени оператора.", headers=NO_CACHE) from error
     filename = unquote(x_recording_name).replace("\\", "/").rsplit("/", 1)[-1].strip()
     if not filename.lower().endswith(".mp3") or not math.isfinite(x_recording_duration):
         raise HTTPException(422, "Ожидается аудиозапись MP3.", headers=NO_CACHE)
@@ -182,6 +189,9 @@ async def save_call(request: Request, response: Response,
     key = object_key(recording_id)
     metadata = {"name": quote(filename, safe=""), "duration": str(x_recording_duration),
                 "converted": "1" if x_recording_converted else "0"}
+    if owner:
+        metadata.update({"operator-id": owner[0], "operator-name": quote(owner[1], safe=""),
+                         "block5-snapshot-id": quote(os.getenv("BLOCK5_SNAPSHOT_ID", "").strip(), safe="")})
     with SpooledTemporaryFile(max_size=1024**2) as audio:
         size = 0
         async for chunk in request.stream():
@@ -205,7 +215,18 @@ async def save_call(request: Request, response: Response,
             details = await run_in_threadpool(save)
         except (BotoCoreError, ClientError) as error:
             raise s3_error(error) from error
+        except Exception as error:
+            if not owner:
+                raise
+            raise HTTPException(503, "Рабочая область временно недоступна.", headers=NO_CACHE) from error
     response.headers.update(NO_CACHE)
+    if owner:
+        try:
+            await run_in_threadpool(workspace_store.register_upload, recording_id, details)
+        except Exception as error:
+            # S3 retains the owner/snapshot metadata: private workspace GET repairs
+            # an interrupted registration and queues the initial ASR exactly once.
+            raise HTTPException(503, "Рабочая область временно недоступна.", headers=NO_CACHE) from error
     return descriptor(recording_id, details)
 
 
