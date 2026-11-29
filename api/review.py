@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, ValidationError
 from api.recordings import NO_CACHE, PublishedPhrase, object_key, recording_transcript, require_workspace, s3_error, storage
 from core.feedback_report import feedback_issues, final_replies, render_feedback_pdf
 from core.mail_settings import MailAddress, MailProfile
+from core.pii import mask_payload, mask_text
 from core.review_store import (
     DEFAULT_MAIL_NOTE, Catalogue, Operator, Review, TranscriptMark, TranscriptRange, identify_finding,
     operator_id, operator_name_id, read_catalogue, review_priority, update_catalogue,
@@ -365,7 +366,8 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
     if not provider:
         raise HTTPException(503, "Подключите AI-провайдер в настройках.")
     endpoint, model, key = provider
-    source = [{"phrase": index, **item.model_dump()} for index, item in enumerate(transcript)]
+    source = [{"phrase": index, **item.model_dump(exclude={"words", "audio_vote"})}
+              for index, item in enumerate(transcript)]
     current_review = review_for(catalogue(workspace), recording_id)
     targets = correction_targets(current_review, transcript) if payload.action in {"corrections", "feedback"} else []
     if payload.action == "corrections" and not targets:
@@ -388,8 +390,8 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
                  "Для находки укажи kind (error/opportunity), "
                  "severity (critical/high/medium/low), phrase (индекс из расшифровки), title, detail, improvement. "
                  f"Текущая задача: {command}"},
-                *[{"role": turn.role, "content": turn.text} for turn in payload.history],
-                {"role": "user", "content": json.dumps({
+                *[{"role": turn.role, "content": mask_text(turn.text)} for turn in payload.history],
+                {"role": "user", "content": json.dumps(mask_payload({
                     "request": payload.message, "transcript": source,
                     "markedForReview": [mark for mark in marks if mark],
                     "dismissedErrors": current_review.dismissedFindings,
@@ -399,7 +401,7 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
                     "previousCorrections": {target["id"]: current_review.corrections[target["id"]]
                                             for target in targets if target["id"] in current_review.corrections}
                                            if payload.action == "feedback" else {},
-                }, ensure_ascii=False)},
+                }), ensure_ascii=False)},
             ]},
         )
         result.raise_for_status()

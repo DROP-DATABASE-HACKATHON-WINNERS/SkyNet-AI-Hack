@@ -70,7 +70,7 @@ db хранит данные, migrate однократно применяет SQ
 | `REDIS_URL` | Redis для очереди `audio`. Если пусто, загрузки сохраняются без фоновой транскрибации. |
 | `BLOCK1_ASR_DIR`, `BLOCK1_DIAR_DIR` | Полные локальные каталоги CTranslate2 large-v3-turbo и pyannote Community-1; диаризация нужна для `mixed`. |
 | `ASR_MODEL` | Только legacy ASR для `mixed`, например `small`; может скачивать веса. Для Блока 1 оставьте пустым. `ASR_DEVICE`, `ASR_COMPUTE_TYPE`, `ASR_LANGUAGE` относятся только к legacy. |
-| `ROUTERAI_API_KEY`, `ROUTERAI_BASE_URL`, `ROUTERAI_ASR_MODEL` | Необязательный внешний ASR для `mixed`, если не настроены Block 1 и `ASR_MODEL`. Аудио отправляется провайдеру; роли и таймкоды приблизительные, эмоции не распознаются. |
+| `ROUTERAI_API_KEY` | Ключ для анализа текста и чата. Распознавание аудио выполняется локально. |
 | `LOCAL_AUDIO_DIR` | Локальная папка для записей, по умолчанию `data/audio`. |
 | `BLOCK1_JOB_TIMEOUT_SECONDS` | Таймаут RQ: по умолчанию и минимум 3300 с, максимум 7200 с. |
 | `BLOCK1_PROCESSING_LEASE_SECONDS` | Срок владения задачей: по умолчанию и минимум таймаут RQ + 300 с, максимум 8000 с. |
@@ -91,7 +91,7 @@ db хранит данные, migrate однократно применяет SQ
 
 ```powershell
 # В текущей рабочей копии, если зависимости установлены в data/.
-$env:PYTHONPATH='data/diarization-extras;data/diarization-deps;data/web-emotion-deps;data/local-asr/deps;data/integration-deps'
+$env:PYTHONPATH='data/diarization-extras;data/diarization-deps;data/web-emotion-deps;data/local-asr/deps;data/integration-deps;data/pii-deps'
 python -m pipelines.web_worker
 ```
 
@@ -99,7 +99,7 @@ python -m pipelines.web_worker
 
 Для общего канала или моно настройте `BLOCK1_DIAR_DIR` на локальный Community-1 по инструкции ниже. При проверенном постоянном порядке стереоканалов можно задать `BLOCK1_LEFT_ROLE=operator` или `customer`. При неоднозначных ролях агент проверяет цитаты с помощью GPT и оставляет статус ожидания, если роли по-прежнему нельзя установить. Для оценки эмоций по раздельным дорожкам укажите `EMOTION_AUDIO_MODEL=data/block2/hubert` после скачивания [модели HuBERT DUSHA](https://huggingface.co/xbgoose/hubert-large-speech-emotion-recognition-russian-dusha-finetuned/tree/2eaa20433d7e6d5be7587b5f9f0057527ed274ba) и установки Transformers.
 
-Автоматический разбор использует через RouterAI `openai/gpt-4o-mini`, `z-ai/glm-5.3-flash` и `deepseek/deepseek-v4.1-flash-1017`. В RouterAI передаётся текст разговора с маскировкой распознанных телефонов и email. Для чата и ручной генерации задайте `ROUTERAI_API_KEY` также в **Dokploy → SkyNet → Environment**. Модель по умолчанию `z-ai/glm-5.3-flash`. В `REVIEW_LLM_WORKSPACES` перечислите через пробел ID разрешённых браузерных пространств из окна настроек. Если переменная отсутствует, используется `SKYNET_GPU_WORKSPACES` из окружения веб-сервера. В разрешённых пространствах чат подключается без ввода ключа. При необходимости пользователь может указать отдельный ключ для текущей вкладки.
+Автоматический разбор использует через RouterAI `openai/gpt-4o-mini`, `z-ai/glm-5.3-flash` и `deepseek/deepseek-v4.1-flash-1017`. Перед облачным запросом локальный фильтр заменяет распознанные ФИО, адреса, телефоны, email и явно подписанные идентификаторы. Исходная расшифровка доступна на сайте. Для чата и ручной генерации задайте `ROUTERAI_API_KEY` также в **Dokploy → SkyNet → Environment**. Модель по умолчанию `z-ai/glm-5.3-flash`. В `REVIEW_LLM_WORKSPACES` перечислите через пробел ID разрешённых браузерных пространств из окна настроек. Если переменная отсутствует, используется `SKYNET_GPU_WORKSPACES` из окружения веб-сервера. В разрешённых пространствах чат подключается без ввода ключа. При необходимости пользователь может указать отдельный ключ для текущей вкладки.
 
 ## Блок 1: фоновая транскрибация командного API
 

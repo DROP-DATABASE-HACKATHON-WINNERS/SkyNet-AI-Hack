@@ -431,11 +431,19 @@ def test_configured_workspace_uses_server_router_and_plain_letter(monkeypatch):
     monkeypatch.setenv("ROUTERAI_API_KEY", "test-managed-key")
     monkeypatch.delenv("REVIEW_LLM_WORKSPACES", raising=False)
     monkeypatch.delenv("REVIEW_LLM_MODEL", raising=False)
+    personal = "Лидия Иванова, улица тестовая 52, +7931334823"
+    turn = recordings.PublishedPhrase(at=0, end=3, speaker="Клиент", text=personal,
+                                     words=[{"text": "Лидия Иванова", "start_ms": 0, "end_ms": 1000}])
+    monkeypatch.setattr(review, "transcript_for_review", lambda *args: [turn])
 
     def post(url, *, headers, json, **kwargs):
         assert url == "https://routerai.ru/api/v1/chat/completions"
         assert headers["Authorization"] == "Bearer test-managed-key"
         assert json["model"] == "z-ai/glm-5.3-flash"
+        sent = json["messages"][-1]["content"]
+        assert all(value not in sent for value in ("Лидия", "Иванова", "тестовая", "7931334823", "words"))
+        assert all(label in sent for label in ("[ФИО]", "[АДРЕС]", "[НОМЕР ТЕЛЕФОНА]"))
+        assert "Лидия" not in json["messages"][1]["content"]
         return Response(200, request=Request("POST", url), json={"choices": [{"message": {"content": dumps({
             "answer": "Готово", "subject": "**Разбор**", "body": "Здравствуйте! *Отчёт во вложении.*",
         })}}]})
@@ -445,9 +453,11 @@ def test_configured_workspace_uses_server_router_and_plain_letter(monkeypatch):
     detail = client.get(path)
     assert detail.json()["aiConfigured"] is True and "test-managed-key" not in detail.text
     assert other.get(path).json()["aiConfigured"] is False
-    request = {"action": "feedback", "message": "Подготовь письмо"}
+    request = {"action": "feedback", "message": f"Подготовь письмо: {personal}",
+               "history": [{"role": "user", "text": "Меня зовут лидия иванова."}]}
     assert other.post(path + "/chat", json=request).status_code == 503
     letter = client.post(path + "/chat", json=request).json()
     assert letter["subject"] == "Разбор" and letter["body"] == "Здравствуйте! Отчёт во вложении."
+    assert turn.text == personal
     draft = client.put(path, json={"subject": "**Тема**", "mailNote": "*Сообщение*"}).json()
     assert draft["subject"] == "Тема" and draft["mailNote"] == "Сообщение"

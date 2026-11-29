@@ -2,7 +2,6 @@
 import asyncio
 import json
 import os
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -15,6 +14,7 @@ from core.block4.app import create_app as policy_app
 from core.block5.api import create_app as fact_app
 from core.block6 import summarize
 from core.block7 import generate
+from core.pii import mask_text
 from core.review_store import Review, identify_finding, review_priority
 from experiments.block2.core import fuse
 from pipelines.analysis_service import score_emotions
@@ -23,7 +23,6 @@ ROUTERAI_CHAT_URL = "https://routerai.ru/api/v1/chat/completions"
 DEFAULT_GPT_MODEL = "openai/gpt-4o-mini"
 ROLES = {"Оператор": "operator", "Клиент": "customer"}
 SEVERITIES = {"factual": "high", "logical": "medium", "empathy": "medium"}
-CONTACT = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|(?<!\d)(?:\+?7|8)(?:[ ().-]*\d){10}(?!\d)", re.IGNORECASE)
 
 
 def identify_operator(utterances: list[dict], speakers: set[str]) -> str | None:
@@ -32,7 +31,7 @@ def identify_operator(utterances: list[dict], speakers: set[str]) -> str | None:
         return None
     evidence = []
     for speaker in sorted(speakers):
-        lines = [CONTACT.sub("[контакт скрыт]", row["text"].strip())[:400]
+        lines = [mask_text(row["text"].strip())[:400]
                  for row in utterances if row["speaker_id"] == speaker and row["text"].strip()]
         evidence.append({"id": speaker, "quotes": lines[:10] + lines[max(10, len(lines) - 4):]})
     try:
@@ -122,8 +121,10 @@ async def analyze_recording(turns: list[dict], snapshot_dir: Path, snapshot_id: 
     ))
     safe_turns = []
     for turn in turns:
-        safe_text = CONTACT.sub("[контакт скрыт]", turn["text"])
-        safe_turns.append(turn if safe_text == turn["text"] else {**turn, "text": safe_text, "words": None})
+        safe_text = mask_text(turn["text"])
+        word_text = " ".join(word["text"] for word in turn.get("words") or [])
+        safe_turns.append(turn if safe_text == turn["text"] and mask_text(word_text) == word_text
+                          else {**turn, "text": safe_text, "words": None})
     warnings = []
     async with (
         httpx.AsyncClient(transport=httpx.ASGITransport(app=policy_app(policy_dir)), base_url="http://127.0.0.1") as policy,
