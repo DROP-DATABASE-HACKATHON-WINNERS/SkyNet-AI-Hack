@@ -41,17 +41,17 @@ body {font:16px sans-serif; max-width:900px; margin:20px}
 </style>
 <div hidden>
  <button>Добавить запись</button><button>Чат по звонку</button>
- <div role="dialog"><label>Стабильный ID оператора<input></label><label>Имя оператора<input></label><button>Загрузить</button></div>
+ <div role="dialog"><label>ID оператора · необязательно<input></label><label>Имя оператора<input></label><button>Сохранить и открыть запись</button></div>
  <details><summary>Fixture operator</summary><a href="/calls/fixture-call">Fixture recording</a></details>
  <ul><li><p>Fixture finding with citations</p><button>Изменить рекомендацию</button><button>Снять</button></li></ul>
 </div>
-<div role="status">Добавить запись Загрузить Чат по звонку Fixture operator Снять</div>
+<div role="status">Добавить запись Сохранить и открыть запись Чат по звонку Fixture operator Снять</div>
 <button id="add">Добавить запись</button>
 <div id="upload" role="dialog" aria-label="Добавить запись" hidden>
- <label>Стабильный ID оператора<input id="operator-id"></label>
+ <label>ID оператора · необязательно<input id="operator-id"></label>
  <label>Имя оператора (до 120 символов)<input id="operator-name"></label>
  <input id="file" type="file" accept="audio/mpeg">
- <button id="submit" disabled>Загрузить</button>
+ <button id="submit" disabled>Сохранить и открыть запись</button>
 </div>
 <button id="by-operator">По операторам</button>
 <div id="folders" hidden><details id="folder"><summary>Fixture operator <span>1 запись</span></summary><div id="links"></div></details></div>

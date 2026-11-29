@@ -1,66 +1,62 @@
 import { Bot, Send } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Badge, Button, Drawer, Input, Modal, Textarea } from '../components/ui'
+import { Badge, Button, Drawer, Modal, Textarea } from '../components/ui'
 import { askAboutCall } from './call-data'
 import type { CallRecord } from './call-data'
-import { unlockRecordings } from './recordings-api'
 import type { RecordingsAccess } from './recordings-api'
 
-export function SettingsDialog({ open, access, onClose, onUnlock }: {
-  open: boolean; access: RecordingsAccess | null; onClose: () => void; onUnlock: (access: RecordingsAccess) => void
+export function SettingsDialog({ open, onClose, access }: {
+  open: boolean; onClose: () => void; access: RecordingsAccess | null
 }) {
-  const [code, setCode] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [reauthorize, setReauthorize] = useState(false)
-  return <Modal open={open} onClose={onClose} title="Доступ и настройки">
-    <div className="grid gap-4">
-      <p className="text-sm text-muted">AI-провайдер настраивается на сервере. Почта не подключена: отправки писем и сбора почтовых паролей нет.</p>
-      {access?.unlocked && !reauthorize ? <div className="grid gap-3"><p role="status">Закрытый журнал открыт. Сессия хранится в HttpOnly cookie, не в localStorage.</p><Button variant="outline" onClick={() => setReauthorize(true)}>Ввести код заново / обновить сессию</Button></div> : <form className="grid gap-3" onSubmit={async event => {
-        event.preventDefault()
-        if (busy) return
-        setBusy(true); setError('')
-        try { const next = await unlockRecordings(code); setCode(''); onUnlock(next); onClose() }
-        catch (problem) { setError(problem instanceof Error ? problem.message : 'Не удалось открыть доступ.') }
-        finally { setBusy(false) }
-      }}>
-        <label className="grid gap-2 text-sm font-semibold">Код доступа к закрытому журналу
-          <Input type="password" autoComplete="off" maxLength={512} required value={code} onChange={event => setCode(event.target.value)} />
-        </label>
-        <p className="text-sm text-muted">Код не сохраняется в браузерном хранилище. Автоматическое открытие сайта не предоставляет доступ к закрытым данным.</p>
-        {error && <p role="alert" className="text-sm text-error">{error}</p>}
-        <Button type="submit" loading={busy} disabled={!code}>Открыть доступ</Button>
-      </form>}
+  return <Modal open={open} onClose={onClose} title="Состояние подключения">
+    <div className="settings-form">
+      <h3 className="font-semibold">Локальное рабочее пространство</h3>
+      <p className="text-sm text-muted">{!access ? 'Состояние доступа не получено.' : access.unlocked
+        ? `Сервер предоставил сессию${access.workspaceId ? ` · ${access.workspaceId}` : ''}.`
+        : access.publicAvailable ? 'Доступны публичные примеры. Частная сессия недоступна.' : 'Доступно только локальное демо.'}</p>
+      <p className="text-sm text-muted">Сессией управляет сервер через HttpOnly cookie. Модели и обработка настраиваются на сервере; браузер не выбирает провайдера и не хранит ключи.</p>
+      <p className="text-sm text-muted">Загрузка зависит от хранилища, история и решения — от PostgreSQL, выполнение этапов — от отдельного worker. Открытая сессия не подтверждает их доступность.</p>
+      <p className="text-sm text-muted">Удаление, импорт справочника, PDF и отправка почты не подключены.</p>
     </div>
   </Modal>
 }
 
 export type ChatMessage = { role: 'user' | 'assistant'; text: string }
+const suggestions = ['Кратко перескажи звонок', 'Какие ошибки были?', 'Как оператор мог ответить?']
+
+// Used only for demo/public fallback. Never substitutes a canned reply for a
+// real recording's durable workspace chat.
 export function CallChat({ open, call, messages, onClose, onAppend }: {
-  open: boolean; call: CallRecord; messages: ChatMessage[]; onClose: () => void; onAppend: (message: ChatMessage) => void
+  open: boolean; call: CallRecord; messages: ChatMessage[]; onClose: () => void
+  onAppend: (message: ChatMessage) => void
 }) {
   const [question, setQuestion] = useState('')
   const [pending, setPending] = useState(false)
   const log = useRef<HTMLOListElement>(null)
   useEffect(() => { if (open && log.current) log.current.scrollTop = log.current.scrollHeight }, [open, messages.length])
-  async function send() {
-    const text = question.trim()
-    if (!text || pending) return
-    setPending(true)
-    onAppend({ role: 'user', text })
-    try { onAppend({ role: 'assistant', text: await askAboutCall(call, text) }); setQuestion('') }
+  async function send(text: string) {
+    const trimmed = text.trim()
+    if (!trimmed || pending || !call.demo) return
+    setQuestion(''); setPending(true)
+    onAppend({ role: 'user', text: trimmed })
+    try { onAppend({ role: 'assistant', text: await askAboutCall(call, trimmed) }) }
     finally { setPending(false) }
   }
-  return <Drawer open={open} onClose={onClose} title="Локальный демо-чат">
+  return <Drawer open={open} onClose={onClose} title="Чат по звонку">
     <div className="chat-layout">
-      <Badge variant="info"><Bot className="size-4" aria-hidden="true" /> Синтетические ответы · без AI и внешней отправки</Badge>
-      <p className="text-sm text-muted">Можно спросить об итогах и замечаниях демо-звонка. История хранится только до перезагрузки.</p>
-      <ol ref={log} className="chat-log" aria-label="Сообщения демо" aria-live="polite">{messages.map((message, index) => <li key={index} className={`chat-bubble ${message.role === 'user' ? 'chat-user' : ''}`}>
-        <strong className="text-xs">{message.role === 'user' ? 'Вы' : 'Демо'}</strong><p className="whitespace-pre-wrap">{message.text}</p>
+      <div className="space-y-2">
+        <Badge variant="neutral"><Bot className="size-3.5" aria-hidden="true" />{call.demo ? 'Демо · готовые локальные ответы' : 'Частная сессия недоступна'}</Badge>
+        <p className="text-sm text-muted">{call.demo ? 'Без модели и запросов к серверу. История хранится только до перезагрузки вкладки.' : 'Серверный чат доступен только в открытом рабочем пространстве. Публичный доступ к аудио не открывает историю и решения.'}</p>
+      </div>
+      {call.demo && messages.length === 0 && <div className="flex flex-wrap gap-2">{suggestions.map(item => <Button key={item} size="sm" variant="outline" onClick={() => void send(item)}>{item}</Button>)}</div>}
+      <ol ref={log} className="chat-log" aria-label="Сообщения" aria-live="polite">{messages.map(({ role, text }, index) => <li key={index} className={`chat-bubble ${role === 'user' ? 'chat-user' : ''}`}>
+        <span className="block text-xs font-bold text-muted">{role === 'user' ? 'Вы' : 'Демо-помощник'}</span><p className="whitespace-pre-wrap break-words">{text}</p>
       </li>)}</ol>
-      <form className="chat-form" onSubmit={event => { event.preventDefault(); void send() }}>
-        <label className="grid gap-2 text-sm font-semibold">Вопрос по демо<Textarea rows={2} value={question} maxLength={2000} onChange={event => setQuestion(event.target.value)} /></label>
-        <Button type="submit" loading={pending} disabled={!question.trim()}><Send className="size-4" aria-hidden="true" /> Спросить локально</Button>
+      <form className="chat-form" onSubmit={event => { event.preventDefault(); void send(question) }}>
+        <label className="grid gap-2 text-sm font-semibold">Сообщение
+          <Textarea rows={2} maxLength={2000} disabled={!call.demo} value={question} onChange={event => setQuestion(event.currentTarget.value)} />
+        </label>
+        <Button type="submit" loading={pending} disabled={!call.demo || !question.trim()}><Send className="size-4" aria-hidden="true" /> Отправить</Button>
       </form>
     </div>
   </Drawer>

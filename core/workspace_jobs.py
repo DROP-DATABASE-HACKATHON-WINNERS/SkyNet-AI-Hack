@@ -22,6 +22,12 @@ from core.workspace_artifacts import (
     read_json,
     validate,
 )
+from core.workspace_report import (
+    apply_review,
+    public_findings,
+    public_segments,
+    review_decisions,
+)
 
 Execute = Callable[[str, dict[str, Any]], dict[str, Any]]
 SAFE_FAILURES = frozenset(
@@ -37,6 +43,7 @@ SAFE_FAILURES = frozenset(
         "lease_lost_or_revision_changed",
         "attempt_deadline_exceeded",
         "invalid_checkpoint",
+        "claim_not_authorized",
     }
 )
 
@@ -81,13 +88,13 @@ def _decisions(conn: Any, recording_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def _claim(lease_seconds: int) -> Claim | None:
+def _claim(lease_seconds: int, *, recording_id: str | None = None) -> Claim | None:
     with connect() as conn:
         # Recording first is also the publish/failure lock order. SKIP LOCKED
         # lets other workers process different calls without duplicate claims.
         recording = conn.execute(
             """SELECT r.* FROM final_ws.recording r
-               WHERE EXISTS (
+               WHERE (%s::text IS NULL OR r.id = %s) AND EXISTS (
                    SELECT 1 FROM final_ws.action a
                    WHERE a.recording_id = r.id AND a.kind = 'rerun' AND a.stage <> 'policy'
                      AND (a.status = 'pending' OR (a.status = 'running'
@@ -97,7 +104,8 @@ def _claim(lease_seconds: int) -> Claim | None:
                    WHERE busy.recording_id = r.id AND busy.kind = 'rerun'
                      AND busy.status = 'running' AND busy.lease_until > clock_timestamp()
                )
-               ORDER BY r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"""
+               ORDER BY r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED""",
+            (recording_id, recording_id),
         ).fetchone()
         if recording is None:
             return None
@@ -283,6 +291,30 @@ def _fail(claim: Claim, code: str) -> None:
             )
 
 
+def _validated_output(
+    stage: str, value: Any, outputs: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    result = validate(stage, value, outputs)
+    statuses = {"ready", "partial"}
+    if stage == "feedback":
+        statuses |= {"draft", "not_ready", "awaiting_block7", "empty"}
+    if result.get("status", "ready") not in statuses:
+        # A queued/running/unknown response is not a completed stage handoff.
+        raise WorkspaceError("invalid_stage_output")
+    if stage == "feedback" and "block7" in result:
+        report = result["block7"]
+        if (
+            not isinstance(report, dict)
+            or report.get("feedback") != result["feedback"]
+            or not isinstance(report.get("items"), list)
+            or not isinstance(report.get("dialogue"), list)
+            or "pattern" not in report
+            or (report["pattern"] is not None and not isinstance(report["pattern"], dict))
+        ):
+            raise WorkspaceError("invalid_stage_output")
+    return result
+
+
 def _prepare(claim: Claim, execute: Execute, lease: _Lease) -> tuple[str, bool]:
     from api import recordings
 
@@ -314,7 +346,7 @@ def _prepare(claim: Claim, execute: Execute, lease: _Lease) -> tuple[str, bool]:
             if not isinstance(key, str) or not key:
                 raise WorkspaceError("prior_stage_unavailable")
             lease.check()
-            prior_outputs[name] = validate(name, read_json(backend, key), prior_outputs)
+            prior_outputs[name] = _validated_output(name, read_json(backend, key), prior_outputs)
             if STAGES.index(name) < start:
                 outputs[name] = prior_outputs[name]
                 keys[name] = key
@@ -336,8 +368,8 @@ def _prepare(claim: Claim, execute: Execute, lease: _Lease) -> tuple[str, bool]:
         decisions = current_decisions
         if name == "feedback":
             preserve = prior is not None and (
-                outputs["asr"]["segments"] == prior.get("segments")
-                and outputs["analysis"]["findings"] == prior.get("findings")
+                outputs["asr"]["segments"] == prior_outputs["asr"]["segments"]
+                and outputs["analysis"]["findings"] == prior_outputs["analysis"]["findings"]
             )
             decisions = current_decisions if preserve else []
             approved = approved_findings(outputs["analysis"]["findings"], decisions)
@@ -373,7 +405,7 @@ def _prepare(claim: Claim, execute: Execute, lease: _Lease) -> tuple[str, bool]:
             result = execute(name, context)
         finally:
             lease.close_checkpoint()
-        value = validate(name, result, outputs)
+        value = _validated_output(name, result, outputs)
         lease.check()
         keys[name] = put_json(backend, claim.recording_id, name, value)
         outputs[name] = value
@@ -384,7 +416,7 @@ def _prepare(claim: Claim, execute: Execute, lease: _Lease) -> tuple[str, bool]:
         readiness = "empty"
     elif feedback.get("status") in {"not_ready", "awaiting_block7"}:
         readiness = feedback["status"]
-    elif not feedback["feedback"].strip():
+    elif not feedback["feedback"].strip() or not isinstance(feedback.get("block7"), dict):
         readiness = "awaiting_block7"
     else:
         readiness = "draft"
@@ -415,15 +447,22 @@ def _prepare(claim: Claim, execute: Execute, lease: _Lease) -> tuple[str, bool]:
         or any(warnings.values())
         or any(limitations.values())
     )
+    findings = public_findings(outputs["analysis"]["findings"])
+    analysis_report = outputs["analysis"].get("report")
     projection = {
         "version": claim.version + 1,
-        "segments": outputs["asr"]["segments"],
+        "segments": public_segments(
+            outputs["asr"]["segments"], findings, outputs["emotions"]["emotions"]
+        ),
         "summary": outputs["summary"]["summary"],
-        "findings": outputs["analysis"]["findings"],
-        "feedback": feedback["feedback"] if readiness == "draft" else "",
+        "findings": findings,
+        "recommendations": copy.deepcopy(outputs["analysis"].get("recommendations", [])),
+        "feedback": "",
+        "block7Report": None,
         "feedbackStatus": readiness,
         "feedbackReadiness": readiness,
         "reviewComplete": review_complete,
+        "analysisPending": bool(isinstance(analysis_report, dict) and analysis_report.get("pending")),
         "status": "partial" if partial else "ready",
         "stageStatus": stage_status,
         "warnings": warnings,
@@ -431,12 +470,35 @@ def _prepare(claim: Claim, execute: Execute, lease: _Lease) -> tuple[str, bool]:
         "outputs": keys,
         "decisionHistory": claim.decisions,
     }
+    carried_decisions = (
+        [{**item, "resultVersion": claim.version + 1} for item in current_decisions]
+        if preserve else []
+    )
+    if readiness == "draft":
+        # Model polish is separate from confirmed-only human feedback and the
+        # immediately available deterministic operatorDraft. Never send it.
+        block7 = feedback.get("block7", {})
+        projection["block7Report"] = {
+            "feedback": feedback["feedback"],
+            **{
+                key: copy.deepcopy(block7[key])
+                for key in ("items", "pattern", "dialogue")
+                if isinstance(block7, dict) and key in block7
+            },
+            "decisions": review_decisions(claim.version + 1, carried_decisions),
+        }
+    apply_review(projection, carried_decisions)
     lease.check()
     return put_json(backend, claim.recording_id, "manifest", projection), preserve
 
 
 def run_once(
-    execute: Execute, *, lease_seconds: int = 120, attempt_seconds: int | None = None
+    execute: Execute,
+    *,
+    lease_seconds: int = 120,
+    attempt_seconds: int | None = None,
+    recording_id: str | None = None,
+    on_claim: Callable[[Claim], None] | None = None,
 ) -> bool:
     """Claim at most one rerun. True means work claimed, not necessarily success.
 
@@ -454,6 +516,9 @@ def run_once(
     call it only on real progress, with increasing integers within that stage.
     Without progress, each callback must finish within lease_seconds. Even with
     checkpoints, attempt_seconds bounds the entire attempt (default: five leases).
+    recording_id scopes the SQL claim, not a post-claim filter. on_claim runs
+    after claim commit but before any artifact/audio I/O or stage execution; a
+    raised exception fails closed and is recorded as claim_not_authorized.
     """
     if type(lease_seconds) is not int or lease_seconds <= 0:
         raise ValueError("lease_seconds must be a positive integer")
@@ -461,23 +526,36 @@ def run_once(
         attempt_seconds = lease_seconds * len(STAGES)
     if type(attempt_seconds) is not int or attempt_seconds <= 0:
         raise ValueError("attempt_seconds must be a positive integer")
+    if recording_id is not None and (not isinstance(recording_id, str) or not recording_id):
+        raise ValueError("recording_id must be a nonempty string or None")
+    if on_claim is not None and not callable(on_claim):
+        raise ValueError("on_claim must be callable or None")
     try:
-        claim = _claim(min(lease_seconds, attempt_seconds))
+        seconds = min(lease_seconds, attempt_seconds)
+        claim = (
+            _claim(seconds) if recording_id is None
+            else _claim(seconds, recording_id=recording_id)
+        )
     except Exception:  # noqa: BLE001 -- sanitize connection/configuration failures
         raise WorkspaceError("queue_unavailable") from None
     if claim is None:
         return False
+    authorized = on_claim is None
     try:
         with _Lease(claim, lease_seconds, attempt_seconds=attempt_seconds) as lease:
+            if on_claim is not None:
+                on_claim(claim)
+                authorized = True
             key, preserve = _prepare(claim, execute, lease)
             lease.check()
         _finish(claim, key, preserve_decisions=preserve)
     except Exception as error:  # noqa: BLE001 -- arbitrary callbacks are a security boundary
         # Never trust exception messages, including exceptions from callbacks.
         # Failure recording itself is fenced; DB outage leaves an expiring lease.
-        code = "pipeline_failed"
+        code = "pipeline_failed" if authorized else "claim_not_authorized"
         if (
-            isinstance(error, WorkspaceError)
+            authorized
+            and isinstance(error, WorkspaceError)
             and len(error.args) == 1
             and isinstance(error.args[0], str)
             and error.args[0] in SAFE_FAILURES

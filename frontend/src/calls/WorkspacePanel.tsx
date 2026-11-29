@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { Badge, Button, Card, Drawer, Textarea } from '../components/ui'
-import { timecode } from './call-data'
-import { ApiError, getWorkspace, runWorkspaceCommand, stageLabels } from './workspace-api'
-import type { ResultNotice, Stage, Workspace, WorkspaceCommand, WorkspaceResult } from './workspace-api'
+import { ApiError, categoryLabels, findingCategory, findingSegments, getWorkspace, runWorkspaceCommand, stageLabels, workspaceProcessing } from './workspace-api'
+import type { FindingCategory, ResultNotice, Stage, Workspace, WorkspaceCommand, WorkspaceResult } from './workspace-api'
+import { FeedbackDrawer } from './FeedbackDrawer'
+import { decisionLabels, knownTime, segmentElementId, WorkspaceTranscript } from './WorkspaceTranscript'
 
 const statusLabels: Record<string, string> = {
   pending: 'Ожидает выполнения', queued: 'В очереди', running: 'Выполняется', failed: 'Ошибка',
   completed: 'Завершено', succeeded: 'Завершено', awaiting_feedback: 'Ожидает комментария руководителя',
   awaiting_input: 'Нужно уточнение', pending_feedback: 'Ожидает комментария руководителя',
 }
-const decisionLabels = { accept: 'Подтверждено', edit: 'Исправлено', reject: 'Снято' }
-const knownTime = (value: number | null): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
-const segmentElementId = (id: string) => `workspace-segment-${encodeURIComponent(id)}`
 const resultStatusLabels: Record<string, string> = {
   ready: 'Выполнено', succeeded: 'Выполнено', completed: 'Выполнено', partial: 'Частично · есть неполные проверки',
   pending: 'Ожидает выполнения', queued: 'В очереди', running: 'Выполняется', failed: 'Ошибка', error: 'Ошибка',
@@ -64,13 +62,16 @@ function FindingCard({ finding, result, decision, disabled, onDecide, onEvidence
 }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(decision?.decision === 'edit' && decision.text ? decision.text : finding.recommendation)
-  const cited = result.segments.filter(segment => finding.segmentIds.includes(segment.id))
+  const cited = findingSegments(result, finding)
   return <li className="rounded-xl border border-line p-4 space-y-3">
+    <Badge variant="neutral">{categoryLabels[findingCategory(finding)]}{!finding.category ? ' · категория не передана' : !Object.keys(categoryLabels).includes(finding.category) ? ` · категория сервера: ${finding.category}` : ''}</Badge>
+    <h4 className="text-sm font-semibold">Замечание</h4>
     <p className="font-semibold whitespace-pre-wrap">{finding.text}</p>
-    <p className="text-sm whitespace-pre-wrap">{finding.recommendation}</p>
+    <h4 className="text-sm font-semibold">Рекомендация</h4>
+    <p className="text-sm whitespace-pre-wrap">{finding.recommendation || 'Рекомендация не передана сервером.'}</p>
     <div className="flex flex-wrap gap-2 items-center">
-      <Button size="sm" variant="outline" disabled={!cited.length} onClick={() => onEvidence(finding.segmentIds)}>Показать основания ({cited.length})</Button>
-      {decision && <Badge variant={decision.decision === 'reject' ? 'neutral' : 'success'}>{decisionLabels[decision.decision]}</Badge>}
+      <Button size="sm" variant="outline" disabled={!cited.length} onClick={() => onEvidence(cited.map(segment => segment.id))}>Перейти к основаниям ({cited.length})</Button>
+      <Badge variant={!decision || decision.decision === 'reject' ? 'neutral' : 'success'}>{decision ? decisionLabels[decision.decision] : 'Не рассмотрено'}</Badge>
     </div>
     {!cited.length && <p className="text-sm text-muted">Ссылки на исходные реплики недоступны. Доказательство не подставлено автоматически.</p>}
     {decision?.text && <p className="text-sm whitespace-pre-wrap">{decision.decision === 'edit' ? 'Исправленная рекомендация руководителя' : 'Решение руководителя'}: {decision.text}</p>}
@@ -86,21 +87,50 @@ function FindingCard({ finding, result, decision, disabled, onDecide, onEvidence
   </li>
 }
 
-export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
-  callId: string; chatOpen: boolean; onCloseChat: () => void; onJump: (seconds: number) => void
+function OperatorDraft({ result }: { result: WorkspaceResult | null }) {
+  const [copyStatus, setCopyStatus] = useState('')
+  const draft = result?.operatorDraft ?? ''
+  return <Card className="call-section" aria-labelledby="operator-draft-title">
+    <div className="section-title"><h2 id="operator-draft-title">4. Черновик для оператора</h2><Badge variant="warning">Черновик · не отправлен</Badge></div>
+    <p className="text-sm text-muted">Предварительный текст из результата анализа для проверки руководителем. Он не равен обратной связи только по подтверждённым решениям и не является финальным Б7. Автоматической отправки, почты и доставки сотруднику здесь нет.</p>
+    <label className="grid gap-2 text-sm font-semibold">Текст черновика
+      <Textarea rows={8} readOnly value={draft} placeholder="Сервер пока не передал черновик для оператора." />
+    </label>
+    {!draft.trim() && <p className="text-sm text-muted">Черновик пока отсутствует. Конспект и сохранённая обратная связь не подставляются вместо него.</p>}
+    <div><Button size="sm" variant="outline" disabled={!draft.trim()} onClick={async () => {
+      try { await navigator.clipboard.writeText(draft); setCopyStatus('Черновик скопирован. Ничего не отправлено.') }
+      catch { setCopyStatus('Не удалось скопировать автоматически. Выделите и скопируйте текст из поля вручную.') }
+    }}>Скопировать черновик</Button></div>
+    {copyStatus && <p role="status" className="text-sm">{copyStatus}</p>}
+    <section className="grid gap-2 border-t border-line pt-4">
+      <h3 className="font-semibold">Сохранённая обратная связь по подтверждённым решениям</h3>
+      <p className="text-sm text-muted">Отдельный текст: только принятые и исправленные пункты текущей версии, без отклонённых и нерассмотренных замечаний. Это не черновик выше и не подтверждение отправки.</p>
+      <p className="text-sm whitespace-pre-wrap">{result?.feedback || 'Сохранённого текста обратной связи нет. Это не подтверждает завершение проверки.'}</p>
+      <h3 className="font-semibold">Финальный Б7 · отдельная готовность</h3>
+      <p className="text-sm">Статус подготовки Б7: {feedbackReadinessLabels[result?.feedbackReadiness ?? result?.feedbackStatus ?? ''] ?? result?.feedbackReadiness ?? result?.feedbackStatus ?? 'не сообщён сервером'}</p>
+      <p className="text-sm text-muted">Наличие черновика, конспекта или человеческой обратной связи не подтверждает готовность финального отчёта Б7. Учитывайте серверный статус и полноту ревью; доставка не выполняется.</p>
+    </section>
+  </Card>
+}
+
+export function WorkspacePanel({ callId, autoStart = false, chatOpen, onCloseChat, onJump }: {
+  callId: string; autoStart?: boolean; chatOpen: boolean; onCloseChat: () => void; onJump: (seconds: number) => void
 }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   const [lastResult, setLastResult] = useState<WorkspaceResult | null>(null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
   const [retry, setRetry] = useState<WorkspaceCommand | null>(null)
   const [stale, setStale] = useState(false)
   const [focused, setFocused] = useState<string[]>([])
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   const locked = useRef(false)
   const alive = useRef(true)
   const current = useRef<Workspace | null>(null)
   const log = useRef<HTMLOListElement>(null)
+  const initialRequested = useRef(false)
 
   function apply(next: Workspace) {
     if (!alive.current || (current.current && next.revision < current.current.revision)) return
@@ -113,7 +143,9 @@ export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
     const next = await getWorkspace(callId, signal)
     if (signal?.aborted || !alive.current) return
     apply(next)
+    setLoadError('')
     setStale(false)
+    return next
   }
 
   useEffect(() => {
@@ -121,10 +153,20 @@ export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
-      try { await refresh(controller.signal) }
+      try {
+        const next = await refresh(controller.signal)
+        // New uploads need no operator attribution to enter processing. Prefer
+        // the server's initial action; only bridge older upload implementations
+        // when the workspace proves that no run/result exists yet.
+        if (autoStart && next && !initialRequested.current && !next.result && !next.actions.some(action => action.kind === 'rerun')) {
+          initialRequested.current = true
+          await submit({ kind: 'chat', body: { requestId: crypto.randomUUID(), expectedRevision: next.revision,
+            text: 'Обработай новую запись: транскрипция и последующие этапы.', stage: 'asr' } })
+        }
+      }
       catch (problem) {
         if (!controller.signal.aborted && alive.current) {
-          setError(problem instanceof Error ? problem.message : 'Не удалось загрузить рабочее пространство.')
+          setLoadError(problem instanceof Error ? problem.message : 'Не удалось загрузить рабочее пространство.')
           if (problem instanceof ApiError && problem.status === 401) {
             current.current = null; setWorkspace(null); setLastResult(null)
           }
@@ -134,7 +176,7 @@ export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
     }
     void poll()
     return () => { alive.current = false; controller.abort(); clearTimeout(timer) }
-  }, [callId])
+  }, [callId, autoStart])
 
   useEffect(() => { if (chatOpen && log.current) log.current.scrollTop = log.current.scrollHeight }, [chatOpen, workspace?.messages.length])
 
@@ -168,11 +210,19 @@ export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
     }
   }
 
-  const disabled = busy || !workspace || stale || Boolean(retry)
+  const disabled = busy || !workspace || stale || Boolean(retry) || Boolean(loadError)
   const result = workspace ? workspace.result ?? lastResult : null
-  const active = workspace?.actions.some(action => action.kind === 'rerun' && ['pending', 'queued', 'running'].includes(action.status))
+  const active = workspace ? workspaceProcessing(workspace) : false
+  const latestRun = workspace?.actions.filter(action => action.kind === 'rerun').at(-1)
+  const running = workspace?.actions.some(action => action.kind === 'rerun' && action.status === 'running')
+  const failed = latestRun?.status === 'failed' || latestRun?.status === 'error'
+  const decisionsDisabled = disabled || Boolean(active) || !result || result.version !== workspace?.result?.version
+  function decide(findingId: string, decision: 'accept' | 'edit' | 'reject', text?: string) {
+    if (decisionsDisabled || !current.current) return
+    void submit({ kind: 'decision', body: { requestId: crypto.randomUUID(), expectedRevision: current.current.revision, findingId, decision, ...(text ? { text } : {}) } })
+  }
   function send(stage?: Stage) {
-    if (disabled || !current.current) return
+    if (disabled || !current.current || workspaceProcessing(current.current)) return
     const message = text.trim() || (stage ? `Выполни этап: ${stageLabels[stage]}.` : '')
     if (!message) return
     void submit({ kind: 'chat', body: { requestId: crypto.randomUUID(), expectedRevision: current.current.revision, text: message, ...(stage ? { stage } : {}) } })
@@ -188,7 +238,7 @@ export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
     const timed = segments.find(segment => knownTime(segment.startMs))
     if (timed && knownTime(timed.startMs)) onJump(timed.startMs / 1000)
   }
-  const errorBox = error && <p role="alert" className="text-sm text-error whitespace-pre-wrap">{error}</p>
+  const errorBox = <>{loadError && <p role="alert" className="text-sm text-error whitespace-pre-wrap">{loadError} Автоматический опрос повторится; последние загруженные данные могут быть неактуальны.</p>}{error && <p role="alert" className="text-sm text-error whitespace-pre-wrap">{error}</p>}</>
   const retryBox = retry && <div className="grid gap-2">
     <p className="text-sm text-muted">Ответ не получен. Новые действия заблокированы, чтобы не создать дубликат. Повтор использует тот же requestId, ревизию и тело.</p>
     <Button size="sm" variant="outline" disabled={busy} onClick={() => void submit(retry)}>Повторить тот же запрос</Button>
@@ -201,51 +251,52 @@ export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
       {errorBox}{retryBox}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh().then(() => setError('')).catch(problem => setError(problem.message)) }}>Обновить</Button>
+        <Button size="sm" variant="outline" disabled={!result} onClick={() => setFeedbackOpen(true)}>Обратная связь · сравнить и исправить</Button>
         {(Object.keys(stageLabels) as Stage[]).map(stage => <Button size="sm" variant="outline" key={stage} disabled={disabled || active} onClick={() => send(stage)}>{stageLabels[stage]}</Button>)}
       </div>
       <p className="text-sm text-muted">Кнопки этапов учитывают текст в чате как уточнение. Для ответа на запрос обратной связи напишите комментарий в чат.</p>
+      <p role="status" aria-live="polite" className={`text-sm ${failed && !active ? 'text-error' : 'text-muted'}`}>
+        {active ? running ? 'Обработка выполняется. Состояние обновляется автоматически каждые 4 секунды.' : 'Запись в очереди. Ожидаем worker; состояние обновляется автоматически каждые 4 секунды.'
+          : failed ? 'Последняя обработка завершилась ошибкой. Автоматический повтор модели не запускается.'
+          : latestRun && ['succeeded', 'completed'].includes(latestRun.status) ? 'Последний запуск завершён по данным сервера. Полнота отдельных этапов указана ниже.'
+          : workspace ? 'Активная задача обработки сервером не сообщена.' : 'Проверяем состояние обработки…'}
+      </p>
+      {active && <p className="text-sm text-muted">Повторный запуск и отправка новых команд временно отключены, чтобы не создавать дубликаты.</p>}
       <ul className="grid gap-2" aria-label="Серверные действия" aria-live="polite">{workspace?.actions.map(action => <li key={action.id} className="text-sm">
         <strong>{stageLabels[action.stage as Stage] ?? (action.stage === 'policy' ? 'Локальное предложение по правилам' : action.stage || action.kind)}</strong> · {action.kind === 'policy_proposal' && action.status === 'pending' ? 'Ожидает рассмотрения · не опубликовано' : statusLabels[action.status] ?? action.status}
         <span className="text-muted"> · {action.kind}</span>
         {action.error && <p className="text-error whitespace-pre-wrap">{action.error}</p>}
       </li>)}</ul>
       {active && result && <p role="status" className="text-sm text-muted">Идёт новый запуск. Показан предыдущий сохранённый результат, версия {result.version}; полнота его проверки указана ниже.</p>}
-      {!workspace && !error && <p role="status">Загружаем серверное рабочее пространство…</p>}
-      {workspace && !result && <p role="status">Сохранённого результата пока нет. Запустите транскрипцию или уточните задачу в чате.</p>}
+      {!active && failed && result && <p className="text-sm text-muted">Показан последний доступный результат, версия {result.version}, а не результат неудачного запуска.</p>}
+      {workspace && !workspace.result && result && <p className="text-sm text-muted">Текущий ответ не содержит результата. Ниже сохранена последняя загруженная версия {result.version}.</p>}
+      {!workspace && !error && !loadError && <p role="status">Загружаем серверное рабочее пространство…</p>}
+      {workspace && !result && <p role="status">Сохранённого результата пока нет. {active ? 'После завершения обработки он появится автоматически.' : failed ? 'Неудачный запуск не создал результата; аудио остаётся доступным.' : 'Ожидаем серверную задачу и публикацию результата; готовность анализа пока не подтверждена.'}</p>}
     </Card>
-    {result && <>
-      <ResultChecks result={result} />
+    {result && <ResultChecks result={result} />}
       <Card className="call-section">
-        <div className="section-title"><h2>Б6 · Краткий конспект</h2><Badge>Версия результата {result.version}</Badge></div>
-        <p className="text-sm whitespace-pre-wrap">{result.summary || 'Конспект ещё не готов.'}</p>
-        <h3 className="font-semibold">Сохранённая обратная связь по решениям руководителя (не Б7)</h3>
-        <p className="text-sm text-muted">Человеческие решения и исправления сохраняются на сервере; комментарии — в истории чата. Этот текст не является учебным диалогом Б7 или подтверждением отправки сотруднику.</p>
-        <p className="text-sm">Готовность подготовки: {feedbackReadinessLabels[result.feedbackReadiness ?? result.feedbackStatus ?? ''] ?? result.feedbackReadiness ?? result.feedbackStatus ?? 'не сообщена сервером'}</p>
-        <p className="text-sm whitespace-pre-wrap">{result.feedback || 'Сохранённого текста обратной связи нет. Это не подтверждает завершение проверки.'}</p>
+        <div className="section-title"><h2>1. Краткий пересказ</h2>{result && <Badge>Версия результата {result.version} · Б6</Badge>}</div>
+        <p className="text-sm whitespace-pre-wrap">{result?.summary || 'Сервер пока не передал краткий пересказ.'}</p>
       </Card>
       <Card className="call-section">
-        <div className="section-title"><h2>Замечания и решения</h2><Badge>{result.findings.length}</Badge></div>
-        <ul className="grid gap-3">{result.findings.map(finding => <FindingCard key={`${result.version}:${finding.id}`} finding={finding} result={result}
-          decision={workspace?.decisions.filter(item => item.resultVersion === result.version && item.findingId === finding.id).at(-1)}
-          disabled={disabled || active || result.version !== workspace?.result?.version}
-          onEvidence={evidence} onDecide={(decision, editedText) => {
-            if (!current.current) return
-            void submit({ kind: 'decision', body: { requestId: crypto.randomUUID(), expectedRevision: current.current.revision, findingId: finding.id, decision, ...(editedText ? { text: editedText } : {}) } })
-          }} />)}</ul>
-        {!result.findings.length && <p className="text-sm text-muted">В доступном результате нет замечаний. Это не подтверждает отсутствие ошибок или завершение проверки: учитывайте полноту этапов и ограничения выше.</p>}
+        <div className="section-title"><h2>2. Все ошибки по категориям</h2>{result && <Badge>Всего замечаний: {result.findings.length}</Badge>}</div>
+        <p className="text-sm text-muted">Все замечания анализа, включая отклонённые и нерассмотренные. Рекомендации показаны отдельно от описания ошибки; окончательное решение принимает руководитель.</p>
+        {(Object.keys(categoryLabels) as FindingCategory[]).map(category => {
+          const findings = result?.findings.filter(finding => findingCategory(finding) === category) ?? []
+          return <section className="grid gap-3" key={category} aria-labelledby={`category-${category}`}>
+            <h3 id={`category-${category}`} className="font-semibold">{categoryLabels[category]} · {findings.length}</h3>
+            {result && findings.length > 0 ? <ul className="grid gap-3">{findings.map(finding => <FindingCard key={`${result.version}:${finding.id}`} finding={finding} result={result}
+              decision={workspace?.decisions.filter(item => item.resultVersion === result.version && item.findingId === finding.id).at(-1)}
+              disabled={decisionsDisabled} onEvidence={evidence} onDecide={(decision, editedText) => decide(finding.id, decision, editedText)} />)}</ul>
+              : <p className="text-sm text-muted">{result ? 'В доступном результате замечания этой категории не перечислены.' : 'Результат анализа пока не получен.'}</p>}
+          </section>
+        })}
+        <p className="text-sm text-muted">Пустая категория не подтверждает отсутствие ошибок или завершение проверки: учитывайте полноту этапов и ограничения выше. Неизвестная или отсутствующая категория показана в прочих замечаниях, без потери пунктов.</p>
       </Card>
-      <Card className="call-section" aria-labelledby="workspace-transcript-title">
-        <div className="section-title"><h2 id="workspace-transcript-title">Исходные реплики</h2></div>
-        <p className="text-sm text-muted">Основания выделяются целыми репликами: сервер не передаёт диапазоны слов. Неизвестные роли и время не восстанавливаются догадкой.</p>
-        <div className="transcript-prose">{result.segments.map(segment => <div id={segmentElementId(segment.id)} tabIndex={-1} key={segment.id}
-          className={`transcript-turn workspace-evidence${focused.includes(segment.id) ? ' evidence-focused' : ''}`}>
-          <div className="turn-byline"><span className="speaker">{segment.speaker === 'operator' ? 'Оператор' : segment.speaker === 'customer' ? 'Клиент' : segment.speaker === 'unknown' || !segment.speaker ? 'Роль не определена' : segment.speaker}</span>
-            {knownTime(segment.startMs) ? <button className="time-chip" onClick={() => { if (knownTime(segment.startMs)) onJump(segment.startMs / 1000) }}>{timecode(segment.startMs / 1000)}</button> : <span className="text-xs text-muted">Время не определено</span>}
-          </div><p className="turn-text whitespace-pre-wrap">{segment.text}</p>
-        </div>)}</div>
-      </Card>
-    </>}
-    <Card className="call-section"><h2 className="font-bold">Б7 · Обратная связь сотруднику — скоро</h2><p className="text-sm text-muted">Учебный диалог и внешняя доставка не подключены. Комментарий руководителя и конспект Б6 не являются Б7. Письма не отправляются.</p></Card>
+    <WorkspaceTranscript result={result} decisions={workspace?.decisions ?? []} focused={focused} onJump={onJump} />
+    <OperatorDraft key={`${result?.version}:${result?.operatorDraft ?? ''}`} result={result} />
+    {result && <FeedbackDrawer open={feedbackOpen} result={result} decisions={workspace?.decisions ?? []} disabled={decisionsDisabled}
+      notice={<>{errorBox}{retryBox}</>} onClose={() => setFeedbackOpen(false)} onJump={onJump} onDecide={decide} />}
     <Drawer open={chatOpen} onClose={onCloseChat} title="Чат по звонку · серверная история">
       <div className="chat-layout">
         <p className="text-sm text-muted">Задайте вопрос, уточните предыдущую задачу или ответьте на ожидающий комментарий. История восстановится после перезагрузки.</p>
@@ -258,7 +309,8 @@ export function WorkspacePanel({ callId, chatOpen, onCloseChat, onJump }: {
           <label className="grid gap-2 text-sm font-semibold">Сообщение / уточнение / обратная связь
             <Textarea rows={3} maxLength={4000} value={text} onChange={event => setText(event.target.value)} />
           </label>
-          <div className="flex flex-wrap gap-2"><Button type="submit" loading={busy} disabled={disabled || !text.trim()}>Отправить в рабочее пространство</Button>
+          {active && <p className="text-sm text-muted" role="status">Обработка уже идёт. Текст можно подготовить; отправка доступна после завершения.</p>}
+          <div className="flex flex-wrap gap-2"><Button type="submit" loading={busy} disabled={disabled || active || !text.trim()}>Отправить в рабочее пространство</Button>
             <Button variant="outline" disabled={disabled || active} onClick={() => send('feedback')}>Сформировать обратную связь по решениям</Button></div>
         </form>
       </div>

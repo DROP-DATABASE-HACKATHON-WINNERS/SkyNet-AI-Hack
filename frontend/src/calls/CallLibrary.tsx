@@ -1,10 +1,10 @@
 import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, Folder, Headphones, Plus, Search, Users } from 'lucide-react'
 import { useMemo } from 'react'
-import type { ReactNode } from 'react'
 import { Badge, Button, Card, EmptyState, Input, Select } from '../components/ui'
 import { callPath, RouteLink } from '../routes'
 import { callDate, timecode } from './call-data'
 import type { CallRecord } from './call-data'
+import { ServerFolders } from './ServerFolders'
 
 const pageSize = 15
 const statuses = {
@@ -30,7 +30,7 @@ function CallRows({ calls }: { calls: CallRecord[] }) {
           <span className="min-w-0 flex-1">
             <span className="block break-words font-bold">{call.title}</span>
             <span className="call-link-meta">
-              <span>{call.operatorName || 'Оператор не назначен'}</span><span aria-hidden="true">·</span>
+              <span>{call.operatorName || 'Оператор не указан'}</span><span aria-hidden="true">·</span>
               <time dateTime={call.date}>{callDate.format(new Date(call.date))}</time>
               <span aria-hidden="true">·</span><span aria-label={`Длительность ${timecode(call.duration)}`}>{timecode(call.duration)}</span>
               {call.demo && <><span aria-hidden="true">·</span><span>Демо</span></>}
@@ -46,10 +46,9 @@ function CallRows({ calls }: { calls: CallRecord[] }) {
   </ul>
 }
 
-export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onMore, loading, notice, serverFolders }: {
+export function CallLibrary({ calls, view, onViewChange, onUpload, onMore, onRefresh, serverFolders = false, loading, notice }: {
   calls: CallRecord[]; view: LibraryView; onViewChange: (view: LibraryView) => void
-  onUpload?: () => void; onImport?: () => void; onMore?: () => void; loading: boolean; notice?: string
-  serverFolders?: ReactNode
+  onUpload?: () => void; onMore?: () => void; onRefresh?: () => void; serverFolders?: boolean; loading: boolean; notice?: string
 }) {
   const { query, status, mode } = view
   const filtered = useMemo(() => {
@@ -59,12 +58,12 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
       .sort((a, b) => (b.priorityScore ?? -1) - (a.priorityScore ?? -1) || b.date.localeCompare(a.date))
   }, [calls, query, status])
   const groups = useMemo(() => {
-    const folders = new Map<string, { key: string; name: string; operatorId?: string | null; calls: CallRecord[] }>()
+    const folders = new Map<string, { key: string; name: string; calls: CallRecord[] }>()
     for (const call of filtered) {
       const key = call.operatorId || call.operatorName || 'unassigned'
       const folder = folders.get(key)
       if (folder) folder.calls.push(call)
-      else folders.set(key, { key, name: call.operatorName || 'Оператор не назначен', operatorId: call.operatorId, calls: [call] })
+      else folders.set(key, { key, name: call.operatorName || 'Оператор не указан', calls: [call] })
     }
     return [...folders.values()]
   }, [filtered])
@@ -79,8 +78,8 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
       <header className="library-head">
         <h1 id="call-library-title">Журнал звонков</h1>
         <div className="flex flex-wrap gap-2">
-          {onImport && <Button variant="outline" onClick={onImport} aria-haspopup="dialog"><Users className="size-4" aria-hidden="true" /> Загрузить операторов</Button>}
-          {onUpload && <Button onClick={onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>}
+          <Button variant="outline" disabled title="Импорт справочника не поддерживается локальным API"><Users className="size-4" aria-hidden="true" /> Импорт недоступен</Button>
+          <Button onClick={onUpload} disabled={!onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>
         </div>
       </header>
       {notice && <p className="text-sm text-muted" role="status">{notice}</p>}
@@ -92,21 +91,21 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
         <div className="library-toolbar">
           <div className="library-search">
             <Search aria-hidden="true" className="size-4" />
-            <Input type="search" aria-label="Поиск звонков" placeholder="Название звонка или файла" value={query} onChange={(event) => onViewChange({ ...view, query: event.currentTarget.value, page: 1 })} />
+            <Input type="search" disabled={mode === 'operators' && serverFolders} aria-label="Поиск звонков" placeholder="Название звонка или файла" value={query} onChange={(event) => onViewChange({ ...view, query: event.currentTarget.value, page: 1 })} />
           </div>
-          <Select aria-label="Статус анализа" value={status} onChange={(event) => onViewChange({ ...view, status: event.currentTarget.value, page: 1 })}>
+          <Select disabled={mode === 'operators' && serverFolders} aria-label="Статус анализа" value={status} onChange={(event) => onViewChange({ ...view, status: event.currentTarget.value, page: 1 })}>
             <option value="all">Все статусы</option>
             {Object.entries(statuses).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
           </Select>
         </div>
         <p className="mb-3 flex items-center gap-2 text-sm text-muted">
           <ArrowDownWideNarrow aria-hidden="true" className="size-4 shrink-0" />
-          {mode === 'operators' ? serverFolders ? 'Серверные папки операторов' : 'Только доступные и уже загруженные записи · не полный серверный каталог' : 'По критичности доступных результатов; поиск по загруженным страницам'}
+          {mode === 'operators' && serverFolders ? 'Серверные папки по стабильному ID оператора' : 'Известная критичность — сначала; без оценки — по дате. Поиск только по загруженным страницам. Статус «Без оценки» не отражает очередь: откройте рабочее пространство звонка.'}
         </p>
-        {mode === 'operators' && serverFolders ? serverFolders : total ? (
+        {mode === 'operators' && serverFolders ? <ServerFolders legacyRecords={calls.filter(call => !call.demo && !call.operatorId)} /> : total ? (
           mode === 'all' ? <CallRows calls={filtered.slice(start, end)} /> : <div className="operator-folders">
             {groups.slice(start, end).map((group) => <details key={group.key} className="operator-folder">
-              <summary><Folder aria-hidden="true" className="size-4 text-brand-ink" /><span>{group.name}{group.operatorId && <span className="text-sm text-muted"> · ID: {group.operatorId}</span>}</span><Badge>{group.calls.length}</Badge>
+              <summary><Folder aria-hidden="true" className="size-4 text-brand-ink" /><span>{group.name}</span><Badge>{group.calls.length}</Badge>
                 {group.calls[0].priorityScore != null && <Badge variant="warning">Макс. {group.calls[0].priorityScore} из 100</Badge>}
               </summary>
               <CallRows calls={group.calls} />
@@ -125,6 +124,7 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
             </nav>
           )}
           {onMore && <Button variant="outline" size="sm" loading={loading} onClick={onMore}>Загрузить больше записей</Button>}
+          {onRefresh && <Button variant="outline" size="sm" loading={loading} onClick={onRefresh}>Обновить журнал</Button>}
         </footer>}
       </Card>
     </section>

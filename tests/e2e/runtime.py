@@ -133,8 +133,8 @@ class Runtime:
     def __exit__(self, *_):
         self.stack.close()
 
-    def spawn(self, argv):
-        child = Child(argv, env=self.env, cwd=self.temp)
+    def spawn(self, argv, *, env=None):
+        child = Child(argv, env=self.env if env is None else env, cwd=self.temp)
         self.stack.callback(child.stop)
         return child
 
@@ -400,7 +400,13 @@ class Runtime:
                 ROOT / "frontend/dist",
                 "--public-manifest",
                 self.manifest,
-            ]
+            ],
+            # Opt in only this loopback API child, not workers or the browser.
+            env={
+                **self.env,
+                "APP_ENV": "development",
+                "SKYNET_LOCAL_BROWSER_SESSION": "1",
+            },
         )
         self.wait_http(self.base + "/health", self.server)
         evidence("separate production FastAPI process ready")

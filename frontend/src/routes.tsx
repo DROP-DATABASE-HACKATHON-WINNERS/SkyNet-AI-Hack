@@ -6,6 +6,7 @@ export function callPath(id: string) {
 
 export function readRoute(pathname = window.location.pathname) {
   if (pathname === '/' || pathname === '/calls' || pathname === '/calls/') return { page: 'library' } as const
+  if (pathname === '/transcribe' || pathname === '/transcribe/') return { page: 'transcribe' } as const
   const match = /^\/calls\/([A-Za-z0-9-]+)\/?$/.exec(pathname)
   if (match) return { page: 'call', id: match[1] } as const
   return { page: 'missing' } as const

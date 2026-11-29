@@ -1,6 +1,6 @@
 # Локальный запуск и проверка финального workspace
 
-Инструкция по исходникам `SkyNet-final` / `dima_a1_final`, включая рабочие изменения. **Команды ниже не запускались при написании документации.** Установки, доступ к реальному S3, платный inference, миграции и browser/live QA требуют отдельного разрешённого запуска. Наличие команды/теста не является PASS. Контракты: [API_CONTRACT.md](API_CONTRACT.md), [ARCHITECTURE.md](ARCHITECTURE.md).
+Инструкция по исходникам `SkyNet-final` / `dima_a1_final`, включая рабочие изменения. **Из QA ниже выполнен только целевой `test_automatic_report.py`; результат указан в §7.** Команды запуска/установки, реальный S3, платный inference, продуктовые миграции и browser/live QA здесь не выполнялись и требуют отдельного разрешённого запуска. Наличие команды/теста не является PASS. Контракты: [API_CONTRACT.md](API_CONTRACT.md), [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 1. Окружения и процессы
 
@@ -11,7 +11,7 @@
 | PostgreSQL + Flyway | Compose v2.24+, Docker daemon; `api/db/compose.yaml` задаёт PostgreSQL 17 и миграции всех локальных V*.sql, включая V011/final_ws. |
 | API | Отдельный Python 3.11, `requirements.txt` (включая psycopg[binary]), PG* и S3 настройки, общий код доступа. |
 | Frontend | Node по `frontend/package.json`: `^20.19.0` либо `>=22.12.0`; npm dependencies, Vite dev либо production build. |
-| Workspace worker | Ещё один Python-процесс либо optional Compose profile `processing`, PG*/S3 как у API, модельные зависимости и конфигурация стадий. API не запускает его сам. |
+| Workspace worker | Отдельный процесс либо optional Compose profile `processing`, PG*/S3 и модельные настройки. Обычный `api.main` worker не запускает; локальный release-launcher автоматически поднимает ограниченный upload-supervisor (см. §6). |
 | B4/B5 | Отдельные внутренние ASGI-процессы: B4 `core.block4.app:app_from_env --factory`, B5 `core.block5.api:app`, готовые policy/snapshot stores и server-only RouterAI key. Compose services для них нет. Не подменять их API:8000. |
 | QA | Отдельный Python executable, disposable PG16, тестовые зависимости; E2E дополнительно pgserver/moto/Playwright/системный Chromium/ffmpeg. Не продуктовая БД и не командный S3. |
 
@@ -109,7 +109,7 @@ $env:BLOCK1_ASR_DIR = 'C:\local-models\large-v3-turbo'
 $env:BLOCK1_DIAR_DIR = 'C:\local-models\speaker-diarization-community-1'
 ```
 
-Workspace использует mixed, а не предположение «левый канал — оператор». Неизвестные роли/time остаются unknown/null; B3 требует полностью выровненные слова и не заменяет отсутствующие таймкоды выдуманными.
+Workspace использует mixed, а не предположение «левый канал — оператор». Неизвестные роли/time остаются unknown/null; B3 использует только проверяемые выровненные слова, пропуски отмечает как partial и не заменяет отсутствующие таймкоды выдуманными.
 
 ### B3, B4 и B5: отдельные внутренние процессы
 
@@ -149,13 +149,49 @@ B4 обслуживает `GET /policy/current` (version+prompt), `POST /policy/
 
 Недоступность сервиса, 409 stale/pin mismatch, `insufficient` B4 и `unknown` B5 не взаимозаменяемы. B4/B5 используют фиксированный RouterAI endpoint и `z-ai/glm-5.3-flash` в своих provider-модулях; B4 задаёт provider darkbloom без fallback, B5 имеет собственные лимиты ответа/deadline. Они не наследуют BLOCK3_GPT_* настройки worker. `PolicyClient.feedback` и действующий B4 endpoint всё ещё не подключают trusted outbox dispatcher автоматически: workspace сохраняет предложение, но не вызывает публикацию. Для разрешённого редактирования B4 нужен отдельный доверенный процесс; `changed:false` не означает новую версию, неоднозначный timeout не разрешает автоматический replay.
 
-### B6, partial B2 и будущий B7
+### B6, B2 и отдельная готовность B7
 
 B6 нужен серверный `ROUTERAI_API_KEY` в worker; URL/model фиксированы в `core/block6.py`, отдельные BLOCK3 credentials их не заменяют. `core/block6_catalogue.py` поставляется как optional lookup-клиент, не отдельный server entrypoint. `BLOCK6_FACT_URL` + **положительный numeric** `BLOCK6_SNAPSHOT_ID` включают другой `catalogue_query` протокол. Поставленный B5 `/fact` принимает только FactRequest и не является таким bridge: не направляйте B6 lookup на него только из-за одинакового пути, не используйте `BLOCK5_SNAPSHOT_ID` вместо numeric ID. Без отдельно совместимого каталога оставьте обе B6 lookup-настройки незаданными; dialogue-only конспект допускается. Любой отказ lookup убирает enrichment, а не заменяет его выдуманными фактами.
 
-B2 в workspace сейчас `partial` с пустым emotions и явными limitations — не работающий эмоциональный inference. B7 не генерирует отчёт: есть только `prepare_report`, статусы not_ready/empty/awaiting_block7 и отдельный человеческий feedback. Валидатор теперь принимает эти handoff-статусы для feedback с **пустым** текстом: upstream результат может публиковаться с partial/status/readiness, не как фиктивное готовое письмо. ReviewComplete считается по всем findings только для ready analysis без pending/warnings/limitations. Accepted/edited входят в human feedback, rejected/undecided — нет; при отсутствии подтверждённых human feedback тоже пуст, не текст об успешной проверке. Нормальный строковый output, валидный handoff или succeeded action не доказывают качество/готовность всех ML-блоков.
+B2 подключён через `core/release_emotions.py` к приватному HTTP-сервису (`BLOCK2_URL`, отдельный `BLOCK2_SERVICE_TOKEN`); неизвестные T/A сохраняют ограничения/partial. В публичных сегментах `emotion:null` не заменяется измеренным нейтральным `0`. Стадия feedback содержит генерацию B7 после полного ревью; handoff not_ready/empty/awaiting_block7 допустим с пустым текстом. До неё `operatorDraft` уже даёт детерминированный **предварительный** текст с источником и действием. На чтении accept/edit/reject меняют draft и подтверждённый-only human feedback, не исходные findings/транскрипт. Для B7 после ревью нужен отдельный rerun feedback; его readiness и артефакт отделены от draft. Копирование текста — для **ручного использования**, не отправка: SMTP/доставки сотруднику здесь нет. Наличие этих путей, handoff или succeeded action не доказывает качество/live-готовность.
 
 ## 6. Отдельный worker
+
+### Локальный release: автоматический supervisor новых загрузок
+
+Только для **уже подготовленного и явно разрешённого** private runtime `data/final-server`, из корня этого checkout (команды здесь не исполнялись):
+
+```powershell
+$LocalPython = '.\data\final-server\venv\Scripts\python.exe'
+& $LocalPython -B .\ops\release_example.py start
+& $LocalPython -B .\ops\local_server.py status
+# Остановить supervisor и его собственную попытку, сохранив API/PG:
+& $LocalPython -B .\ops\local_server.py worker-stop
+# Обновить только API, сохраняя уже работающий supervisor/PG/leases:
+& $LocalPython -B .\ops\local_server.py restart-api
+```
+
+`release_example start` требует ранее выполненной разрешённой подготовки, поднимает B2/B4/B5 и включает release; `local_server start`/`restart` при включённом release тоже автоматически запускают supervisor. `restart-api` не останавливает существующий supervisor, а если его нет — может запустить. `release-disable` выключает допуск загрузок и останавливает supervisor; `local_server stop` останавливает его **до** API/PG. Для foreground-диагностики есть `ops/upload_worker.py foreground` (Ctrl+C останавливает его и собственную попытку); не запускать параллельно фоновому supervisor или обычному CLI worker.
+
+Supervisor выбирает только подтверждённые новые квитанции `auto_process:true`, не сканирует старый S3-журнал; EXAMPLE остаётся ручному `release_example run/retry`. Начальный ASR для marked-upload с SHA ставится один раз и при назначенном операторе, и без него; чтение старого объекта без маркера не запускает обработку. Исполнение ждёт внутренних процессов, но не денежного остатка. Прерванные/running и failed задачи автоматически не перезапускаются: нужно новое явное действие, а не сброс статуса.
+
+**Все локальные денежные ограничения сняты по явному решению пользователя.** Платные стадии по-прежнему идут через `core.glm_budget`, только `z-ai/glm-5.3-flash` / RouterAI / darkbloom без fallback. Общий путь `data/final-server/glm-budget.sqlite3` сохранён для аудита; старые `glm_budget`/`glm_spend` с 20 RUB, halted и незакрытыми receipts — исторические read-only наблюдения, не условия допуска и не текущий расход. Новый `glm_usage_log` — отдельный неблокирующий аудит. `release_example.py status` показывает `glmBudget.enforcement:false`, `cap:null`, `capNanorub:null`, отдельно `historical` и `usageAudit`; audit-схема интроспектируется, ошибки чтения обозначаются `observationError`, а не включают денежный запрет. Счёт/тариф/лимит у провайдера не меняется. Session/action/recording/revision/lease, срок разрешения, модель/endpoint, token/time/output и provenance-защиты сохраняются. Неоднозначный платный POST не повторяется автоматически; прежние failed actions не превращаются в succeeded.
+
+### Явно продолжить последний неуспешный загруженный звонок
+
+После перезапуска обновлённого локального runtime **одна ручная команда** из корня `SkyNet-final` (здесь не выполнялась):
+
+```powershell
+& .\data\final-server\venv\Scripts\python.exe -B .\ops\upload_worker.py retry-last --authorize-paid
+```
+
+Это не EXAMPLE и не новый upload: выбирается последний по `created_at,id` failed rerun среди подтверждённых локальных upload-квитанций. Нужна собственная квитанция прежнего attempt и тот же pinned snapshot. Команда через обычную cookie-сессию делает `POST /api/calls/{тот-же-recording-id}/workspace/chat`: новый requestId, текущая expectedRevision, `stage:asr`. Создаётся одна новая задача; старый failed action и аудио не изменяются. При pending/running rerun в этом звонке — отказ `existing_action_needs_review`. Исполняет задачу supervisor, а не CLI; команда быстро возвращает фактически перечитанный `status`, actionId/retryOf, `automaticRetry:false`, `persistedResultVerified:false`. `pending` означает очередь, `running` — попытку, `failed` — ошибку; даже `succeeded` здесь не проверка содержимого опубликованного результата.
+
+Точный payload сначала сохраняется в private `upload-retry.json`; потеря ответа POST требует повторить **ту же команду**. Она переигрывает сохранённый requestId/revision, а не автоматически обновляет revision или создаёт ещё одну задачу. Supervisor ждёт `awaiting_retry_receipt`, пока квитанция нового action и связь с прежним не сохранены. Повтор команды для уже pending/running либо завершённого retry без нового failed звонка только показывает существующее действие. Если сам новый action завершился failed, следующий явный вызов команды разрешает следующий retry; автоматического повтора нет. 409/неизвестный action/конфликт квитанций требуют проверки человеком, не удаления файлов или сброса БД.
+
+Перед повторным inference каждая стадия ищет кеш **известного прежнего failed action**. Для переноса обязательны тот же recording ID, input SHA256 (включая исходный ASR-кеш и его provenance), snapshot, launcher profile, clarification, полный контент upstream outputs и decisions; для feedback также approvedFindings/reviewComplete. Используется старый формат fingerprint, поэтому уже завершённые ASR/emotions/analysis могут восстановиться **до summary**, не вызывая модели заново. Каждый кеш проходит каноническую валидацию завершённой стадии; failed/processing/unknown не принимаются. Partial/пустой B7 handoff сохраняют реальные ограничения, не подменяются ready. При несовпадении fingerprint кеш не используется; повреждённый найденный кеш даёт ошибку, а не фиктивный успех. Артефакты копируются под новым action без изменения содержимого; отдельные private `upload-cache-{actionId}-{stage}.json` фиксируют источник/fingerprint/result SHA. Исторический action и его кеш не меняются. Это описание реализации, не результат живого retry.
+
+### Обычный CLI / Compose (не параллельно локальному supervisor)
 
 Из корня в **отдельном терминале** с PG*/S3/модельными настройками (CLI не читает `.env` сам):
 
@@ -179,6 +215,15 @@ docker compose --profile processing logs worker
 Не запускайте обе host-команды ради одной и той же проверки. Worker загружает модельные адаптеры лениво после claim; пустая очередь не проверяет CUDA или provider. Exit 0 у `--once` значит завершение CLI, а не successful action: проверьте status в workspace/SQL, опубликованную версию и её readiness/limitations. При ошибке предыдущий результат остаётся; сырые ошибки не выдаются браузеру. Предложения с `kind:'policy'` worker не выбирает; их текст лежит в `final_ws.policy_proposal`.
 
 ## 7. QA: команды, не результаты
+
+Целевая проверка текущих изменений (2026-11-29), без установки пакетов:
+
+```powershell
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+& $QaPython -B -m pytest tests/test_automatic_report.py -q -p no:cacheprovider
+```
+
+Наблюдалось **8 passed**, одно deprecation warning Starlette/TestClient об httpx. Использованы существующие private PG16-фикстуры, MemoryS3 и синтетический stage callback с запретом внешней сети. Проверены четыре смысловые части report, полный порядок/поля сегментов, null/zero эмоций, категории и отдельные советы, текст предварительного draft и accept/edit/reject при чтении; assigned/unassigned upload и SQL-repair ставят один ASR, старые объекты — ни одного. Snapshot переопределён только внутри нового модуля тестов синтетическим SHA. Это не browser-render, не реальные модели/S3, не процессный supervisor и не проверка платного лимита. Остальной набор/сборка/frontend/live ниже **не запускались**.
 
 Не запускайте QA против продуктовых PG/S3. Отдельные окружения/пакеты нужны даже при установленном API. Для ручной подготовки QA, при отдельном разрешении на установку:
 
@@ -244,14 +289,14 @@ Offline подменяет **только stage inference**, не маршрут
 
 `<...>` — placeholder, заменяется числом до исполнения. `BLOCK5_SNAPSHOT_ID` runner переносит отдельно; нужен настоящий lowercase SHA. Optional B6 lookup передавайте двумя `--live-env` только при отдельно совместимом catalogue сервисе. QA executable в live должен сам видеть GPU-пакеты: runner запускает production worker через собственный `sys.executable`, а не `$WorkerPython`. Отдельный E2E network allowlist формируется из API/S3 и трёх указанных service/provider URL; фиксированный B6 RouterAI origin и дополнительный catalogue origin должны укладываться в него. При несовпадении B3 provider origin с RouterAI у B6 возможен отказ guard; не обходите ограничение, согласуйте поддержанный live-профиль отдельно.
 
-Live не импортирует offline_worker, требует разрешённую synthetic **речевую** запись и проверяемое замечание; отсутствие findings не превращает сценарий в PASS. `--weights` проверяет лишь наличие файлов известного формата, не совместимость моделей. Положительный budget — декларация разрешения, не enforcement расходов: provider hard cap нужен отдельно. TCP readiness B4/B5 не доказывает HTTP/pin/качество модели. B4/B5 запускаются отдельно с собственным разрешённым provider окружением; runner не поднимает их автоматически. Недостающие prerequisites → BLOCKED; несовместимая реальная стадия после preflight → RED. Допустимый B7 handoff теперь не ломает публикацию, но это всё ещё не live-доказательство готового B7: B2 остаётся partial, B7-модели нет. Полный выбранный live-сценарий должен реально пройти на production callback, а доступность каждого отсутствующего блока следует сообщать отдельно.
+Live не импортирует offline_worker, требует разрешённую synthetic **речевую** запись и проверяемое замечание; отсутствие findings не превращает сценарий в PASS. `--weights` проверяет лишь наличие файлов известного формата, не совместимость моделей. Положительный budget runner — прежняя декларация разрешения его CLI, не enforcement расходов; локальный release больше не имеет денежного cap (§6). E2E runner этой правкой не изменяется. TCP readiness B4/B5 не доказывает HTTP/pin/качество модели. B4/B5 запускаются отдельно с собственным разрешённым provider окружением; runner не поднимает их автоматически. Недостающие prerequisites → BLOCKED; несовместимая реальная стадия после preflight → RED. Допустимый B7 handoff не ломает публикацию, но не доказывает live-готовность B7. Полный выбранный live-сценарий должен реально пройти на production callback; partial/недоступные блоки сообщаются отдельно.
 
 ## 8. Оставшиеся setup/integration gaps
 
 1. Production GPU/image: psycopg уже в base requirements, optional worker уже в Compose; остаются проверенная CUDA-матрица B1, ffmpeg/ffprobe, GPU devices/model mounts, полные локальные модели и корректный lease под длительность стадий. Одних env path vars в базовом образе недостаточно.
 2. B4/B5: entrypoint поставлены и команды выше сверены по коду; подготовить writable постоянный single-writer policy store, готовый B5 evidence markdown с действительным SHA, server-only RouterAI key/бюджет и внутреннюю маршрутизацию. Это setup/configuration gaps, а не отсутствие серверной реализации; проверок доступности здесь не было.
 3. B6: lookup-клиент поставлен; либо оставить optional enrichment выключенным, либо предоставить совместимый numeric catalogue-query endpoint; B5 FactRequest/content SHA не его протокол/ID. Согласовать E2E network allowlist с фиксированным B6 provider и optional catalogue origin.
-4. B2: call-level эмоциональный runtime не подключён. B7: модели/трёхчастного отчёта нет; handoff-статусы теперь допустимы с пустым текстом и отдельной readiness, но не означают готовый отчёт. Human feedback фильтруется по решениям и не заменяет B7.
+4. B2: HTTP runtime подключён, но полные T/A и доступность сервиса требуют live-проверки. B7: генератор подключён после полного ревью, но draft/handoff и human feedback не доказывают его успешный запуск или доставку. Четыре части публичной проекции не равны оформленному B7.
 5. Policy: есть локальные предложения и безопасный клиент, **нет** completed trusted approval/outbox dispatch/ack. Общая cookie/имя оператора не авторизация на глобальные изменения.
 6. Эксплуатация: отдельные identity provisioning/ACL, GC orphan artifacts, retention/deletion, SMTP/уведомления не реализованы в workspace. S3/PG atomicity ограничена metadata repair по известному ID, не полным reindex.
-7. QA: подтвердить действительные portable/venv executable и пакеты, подготовить disposable PG16:55437 для pytest, production frontend build/browser для D13 и разрешённый live budget/fixture. Runtime/Compose/quality/live acceptance **в этой документационной задаче не выполнялись**.
+7. QA: целевой pytest выше выполнен на готовом QA venv/private PG16:55437; полный набор, production frontend build/browser D13, runtime/Compose/quality/live acceptance **в этой задаче не выполнялись**. Для них отдельно подтвердить prerequisites и разрешённый live budget/fixture.

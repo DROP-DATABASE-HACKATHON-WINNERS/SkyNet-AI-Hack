@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 RUNTIME = ROOT / 'data' / 'final-server'
 PYTHON = RUNTIME / 'venv' / 'Scripts' / 'python.exe'
 PGDATA = RUNTIME / 'pgdata'
@@ -34,6 +35,9 @@ PGBIN = RUNTIME / 'venv' / 'Lib' / 'site-packages' / 'pgserver' / 'pginstall' / 
 SCRIPT = Path(__file__).resolve()
 SNAPSHOT = '089998ab249c3224b89fde8301469db9031fa445731974a3a0df2305bd4daeb9'
 EXAMPLE = '8204127682709-195f59a7f3c483066f6d370be547c044'
+RECORDING_ID = re.compile(r'[0-9]{13}-[0-9a-f]{32}')
+RAW_PREFIX = 'skynet-ai-hack/raw/recordings/'
+MAX_UPLOAD_BYTES = 30 * 1024**2
 BASE_PYTHON = Path.home() / 'AppData/Local/Programs/Python/Python311/python.exe'
 
 
@@ -170,12 +174,72 @@ def release_settings() -> dict:
     return settings
 
 
-def install_storage_guard(backend, *, purpose: str, recording_id: str = EXAMPLE) -> None:
-    """SDK boundary: API read-only, worker conditional immutable workspace PUT only."""
-    if purpose not in {'api', 'worker'} or recording_id != EXAMPLE:
-        raise RuntimeError('Unexpected storage scope')
+def record_local_upload(recording_id: str, key: str, size: int, sha256: str) -> None:
+    """Private receipt, invoked only after a successful create-only raw PUT.
+
+    RUNTIME's owner-only ACL is checked before serving. No client metadata,
+    operator assignment or preexisting SQL/S3 object can create this authority.
+    A crash/receipt failure fails closed; it never authorizes an unconfirmed PUT.
+    """
+    if (not RECORDING_ID.fullmatch(recording_id) or key != RAW_PREFIX + recording_id + '.mp3'
+            or type(size) is not int or not 4 <= size <= MAX_UPLOAD_BYTES
+            or not re.fullmatch(r'[0-9a-f]{64}', sha256)):
+        raise RuntimeError('Invalid local upload receipt')
     digest = hashlib.sha256(recording_id.encode()).hexdigest()
-    raw_prefix = 'skynet-ai-hack/raw/recordings/'
+    write_json('upload-' + digest + '.json',
+               {'recording_id': recording_id, 'key': key, 'size': size, 'sha256': sha256,
+                'auto_process': True, 'created_at': time.time()}, new=True)
+
+
+def local_upload_digest(digest: str) -> bool:
+    """Read durable attribution after restart, without listing or trusting S3."""
+    if not re.fullmatch(r'[0-9a-f]{64}', digest):
+        return False
+    path = RUNTIME / ('upload-' + digest + '.json')
+    try:
+        if path.is_symlink() or path.stat().st_size > 1024:
+            return False
+        receipt = read_json(path.name)
+        recording_id = receipt['recording_id']
+        return (isinstance(recording_id, str) and bool(RECORDING_ID.fullmatch(recording_id))
+                and hashlib.sha256(recording_id.encode()).hexdigest() == digest
+                and receipt['key'] == RAW_PREFIX + recording_id + '.mp3'
+                and type(receipt['size']) is int and 4 <= receipt['size'] <= MAX_UPLOAD_BYTES
+                and isinstance(receipt['sha256'], str)
+                and bool(re.fullmatch(r'[0-9a-f]{64}', receipt['sha256'])))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def eligible_recording(recording_id: str) -> bool:
+    return recording_id == EXAMPLE or local_upload_digest(hashlib.sha256(recording_id.encode()).hexdigest())
+
+
+def upload_receipt(recording_id: str) -> dict:
+    """Automatic processing requires the NEW receipt format, not old attribution."""
+    digest = hashlib.sha256(recording_id.encode()).hexdigest()
+    if not local_upload_digest(digest):
+        raise RuntimeError('Confirmed local upload required')
+    receipt = read_json('upload-' + digest + '.json')
+    if receipt.get('auto_process') is not True:
+        raise RuntimeError('Upload was not admitted for automatic processing')
+    return receipt
+
+
+def install_storage_guard(backend, *, purpose: str, recording_id: str = EXAMPLE,
+                          authorize=None) -> None:
+    """SDK boundary: create-only uploads; artifact writes fenced to ONE claim."""
+    if (purpose not in {'api', 'worker'} or not RECORDING_ID.fullmatch(recording_id)
+            or (purpose == 'api' and recording_id != EXAMPLE)):
+        raise RuntimeError('Unexpected storage scope')
+    if purpose == 'worker' and recording_id != EXAMPLE:
+        upload_receipt(recording_id)
+        if authorize is None:
+            raise RuntimeError('Active upload claim required')
+    digest = hashlib.sha256(recording_id.encode()).hexdigest()
+    raw_prefix = RAW_PREFIX
+    raw_upload = re.compile(re.escape(raw_prefix) + RECORDING_ID.pattern + r'\.mp3')
+    manifest = re.compile(r'skynet-ai-hack/features/workspace/([0-9a-f]{64})/[0-9a-f]{32}/manifest\.json')
     artifact = re.compile(r'skynet-ai-hack/features/workspace/' + digest
                           + r'/[0-9a-f]{32}/(?:asr|emotions|analysis|summary|feedback|manifest)\.json')
     def guarded(params, model, **_kwargs):
@@ -183,19 +247,52 @@ def install_storage_guard(backend, *, purpose: str, recording_id: str = EXAMPLE)
         if params.get('Bucket') != 'team-datasets':
             raise RuntimeError('Unexpected bucket')
         if operation == 'PutObject':
+            if purpose == 'api':
+                if (not release_settings()['enabled'] or params.get('IfNoneMatch') != '*'
+                        or set(params) - {'Bucket', 'Key', 'Body', 'ContentType', 'ContentLength', 'Metadata', 'IfNoneMatch'}
+                        or params.get('ContentType') != 'audio/mpeg'
+                        or not raw_upload.fullmatch(params.get('Key', ''))
+                        or type(params.get('ContentLength')) is not int
+                        or not 4 <= params['ContentLength'] <= MAX_UPLOAD_BYTES
+                        or not isinstance(params.get('Metadata', {}), dict)
+                        or set(params.get('Metadata', {})) - {'name', 'duration', 'converted', 'operator-id', 'operator-name', 'block5-snapshot-id', 'auto-process'}):
+                    raise RuntimeError('Only bounded create-only raw MP3 uploads are allowed')
+                # Server-side admission, never a browser-controlled authorization.
+                params.setdefault('Metadata', {})['auto-process'] = '1'
+                body = params.get('Body')
+                if isinstance(body, bytes):
+                    size = len(body)
+                else:
+                    try:
+                        if body.tell() != 0:
+                            raise RuntimeError('Upload body must start at zero')
+                        size = body.seek(0, 2)
+                        body.seek(0)
+                    except (AttributeError, OSError, ValueError) as error:
+                        raise RuntimeError('Upload body must be bounded and seekable') from error
+                if size != params['ContentLength']:
+                    raise RuntimeError('Upload body length mismatch')
+                return
             if (purpose != 'worker' or not release_settings()['enabled']
                     or params.get('IfNoneMatch') != '*'
                     or set(params) - {'Bucket', 'Key', 'Body', 'ContentType', 'IfNoneMatch'}
                     or params.get('ContentType') != 'application/json'
                     or not artifact.fullmatch(params.get('Key', ''))):
                 raise RuntimeError('Only immutable run-scoped workspace writes are allowed')
+            if authorize is not None:
+                authorize()
             return
         if operation not in {'ListObjectsV2', 'HeadObject', 'GetObject', 'HeadBucket'}:
             raise RuntimeError('Storage operation disabled')
-        if operation == 'ListObjectsV2' and params.get('Prefix') != raw_prefix:
+        if operation == 'ListObjectsV2' and (purpose == 'worker' or params.get('Prefix') != raw_prefix):
             raise RuntimeError('Unexpected listing prefix')
         key = params.get('Key')
-        if key is not None and not (key.startswith(raw_prefix) or artifact.fullmatch(key)):
+        published = manifest.fullmatch(key) if isinstance(key, str) else None
+        eligible_manifest = (purpose == 'api' and published
+                             and (published[1] == digest or local_upload_digest(published[1])))
+        raw_allowed = (isinstance(key, str) and (key.startswith(raw_prefix) if purpose == 'api'
+                                               else key == raw_prefix + recording_id + '.mp3'))
+        if key is not None and not (raw_allowed or artifact.fullmatch(key) or eligible_manifest):
             raise RuntimeError('Unexpected object key')
     backend.client.meta.events.register('before-parameter-build.s3', guarded)
 
@@ -220,6 +317,10 @@ def configure_release(enabled: bool) -> None:
             conn.execute(sql.SQL('GRANT UPDATE (operator_id,operator_name,initial_asr_queued,clarification,revision) ON final_ws.recording TO {}').format(api))
             conn.execute(sql.SQL('GRANT UPDATE (decision,body) ON final_ws.decision TO {}').format(api))
     write_json('release-mode.json', {'enabled': enabled, 'recordings': [EXAMPLE]})
+    if enabled:
+        start_upload_worker()
+    else:
+        stop_upload_worker()
 
 
 def free_port(preferred: int) -> int:
@@ -239,10 +340,12 @@ def run_logged(args: list[str], log: str, *, env: dict | None = None) -> None:
                        stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=120)
 
 
-def pg_args(*, admin: bool = False) -> dict:
+def pg_args(*, admin: bool = False, purpose: str = 'api') -> dict:
     settings = read_json('runtime.json')
     common = settings['common']
-    account = read_json('admin.json') if admin else settings['api']
+    if purpose not in {'api', 'worker'}:
+        raise ValueError('Unsupported PG purpose')
+    account = read_json('admin.json') if admin else settings[purpose]
     return dict(host='127.0.0.1', hostaddr='127.0.0.1', port=int(common['PGPORT']),
                 dbname=common['PGDATABASE'], user=account['PGUSER'],
                 password=account.get('PGPASSWORD') or (RUNTIME / 'admin-password.txt').read_text().strip(),
@@ -259,12 +362,60 @@ def identity(pid: int) -> dict:
 def same_process(record: dict | None) -> bool:
     if not record:
         return False
-    import psutil
+    try:
+        import psutil
+    except ModuleNotFoundError as error:
+        if error.name != 'psutil':
+            raise
+        # The native GPU venv need not carry the supervisor's psutil package.
+        # Keep the exact PID/creation-time/executable fence, without installs or
+        # treating an unavailable process check as authorization.
+        return _windows_process_matches(record)
     try:
         current = identity(record['pid'])
         return current == record and psutil.Process(record['pid']).is_running()
     except psutil.NoSuchProcess:
         return False
+
+
+def _windows_process_matches(record: dict) -> bool:
+    """Read-only, handle-pinned identity check for a psutil-free native child."""
+    if os.name != 'nt':
+        return False
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE, *([ctypes.POINTER(wintypes.FILETIME)] * 4)]
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    if type(record.get('pid')) is not int or not 0 < record['pid'] < 2**32:
+        return False
+    # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE; never request write rights.
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, record['pid'])
+    if not handle:
+        return False
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        size = wintypes.DWORD(32768)
+        executable = ctypes.create_unicode_buffer(size.value)
+        if (not kernel.GetProcessTimes(handle, *(ctypes.byref(value) for value in times))
+                or not kernel.QueryFullProcessImageNameW(handle, 0, executable, ctypes.byref(size))):
+            return False
+        ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        current = {'pid': record['pid'], 'created': (ticks - 116444736000000000) / 10000000,
+                   'exe': str(Path(executable.value).resolve())}
+        # WAIT_TIMEOUT means still alive. A dead process or API error fails closed.
+        return current == record and kernel.WaitForSingleObject(handle, 0) == 258
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def start_db() -> dict:
@@ -381,6 +532,7 @@ def start() -> None:
     start_db()
     records = read_json('processes.json')
     if same_process(records.get('api')):
+        start_upload_worker()
         return
     # Validate DATA loader before detaching; never put secrets on command line.
     load_runtime_env(purpose='api')
@@ -414,6 +566,7 @@ def start() -> None:
                     records['api_launcher'] = records['api']
                     records['api'] = identity(listeners[0].pid)
                     write_json('processes.json', records)
+                    start_upload_worker()
                     return
         except (OSError, urllib.error.URLError):
             time.sleep(0.5)
@@ -422,44 +575,55 @@ def start() -> None:
 
 def serve() -> None:
     env = load_runtime_env(purpose='api')
+    env['SKYNET_LOCAL_BROWSER_SESSION'] = '1'
     os.environ.clear()
     os.environ.update(env)
     sys.path.insert(0, str(ROOT))
     import uvicorn
     from api.main import create_app
+    from api.local_session import create_router as local_session_router
     from api.recordings import storage
     backend = storage()
     install_storage_guard(backend, purpose='api')
     application = create_app(static_dir=(ROOT / 'frontend/dist').resolve())
+    application.state.recording_upload_created = record_local_upload
+    application.include_router(local_session_router(read_json('runtime.json')['api_port']))
     async def safe_app(scope, receive, send):
         release = release_settings()
         mutation = re.fullmatch(r'/api/calls/([0-9]{13}-[0-9a-f]{32})/workspace/(chat|decision)', scope.get('path', ''))
-        allowed_release = (release['enabled'] and mutation
-                           and mutation[1] in release['recordings'] and scope.get('method') == 'POST')
+        upload = scope.get('path') == '/api/calls'
+        allowed_release = (scope['type'] == 'http' and release['enabled'] and scope.get('method') == 'POST'
+                           and (upload or (mutation and eligible_recording(mutation[1]))))
         if allowed_release:
             # API's WorkspaceRoute authenticates before validation. Additionally
             # reject cross-origin requests and DNS-rebinding Host headers here.
-            headers = {k.lower(): v for k, v in scope.get('headers', [])}
+            from starlette.requests import Request
+            request = Request(scope)
+            headers = request.headers
             port = read_json('runtime.json')['api_port']
-            expected_host = f'127.0.0.1:{port}'.encode()
-            origin = headers.get(b'origin')
-            if headers.get(b'host') != expected_host or (origin and origin != b'http://' + expected_host):
+            expected_host = f'127.0.0.1:{port}'
+            if (request.client is None or request.client.host != '127.0.0.1'
+                    or scope.get('scheme') != 'http'
+                    or headers.getlist('host') != [expected_host]
+                    or headers.getlist('origin') not in ([], ['http://' + expected_host])
+                    or headers.getlist('sec-fetch-site') not in ([], ['same-origin'])
+                    or any(k in {'forwarded', 'x-real-ip'} or k.startswith('x-forwarded-') for k in headers)):
                 from starlette.responses import JSONResponse
-                await JSONResponse({'detail': 'Untrusted local origin'}, status_code=403)(scope, receive, send)
+                await JSONResponse({'detail': 'Untrusted local origin'}, status_code=403,
+                                   headers={'Cache-Control': 'private, no-store'})(scope, receive, send)
                 return
             # Defence in depth at the launcher boundary, before body parsing.
             from api.recordings import require_access
             from fastapi import HTTPException
-            from starlette.requests import Request
             try:
-                require_access(Request(scope))
+                require_access(request)
             except HTTPException as error:
                 from starlette.responses import JSONResponse
                 await JSONResponse({'detail': error.detail}, status_code=error.status_code,
                                    headers={'Cache-Control': 'private, no-store'})(scope, receive, send)
                 return
         if (scope['type'] == 'http' and scope['method'] not in {'GET', 'HEAD', 'OPTIONS'}
-                and not (scope['method'] == 'POST' and scope['path'] == '/api/calls/session')
+                and not (scope['method'] == 'POST' and scope['path'] in {'/api/calls/session', '/api/calls/workspace'})
                 and not allowed_release):
             from starlette.responses import JSONResponse
             await JSONResponse({'detail': 'Local read-only run: uploads and jobs are disabled.'},
@@ -467,7 +631,7 @@ def serve() -> None:
             return
         await application(scope, receive, send)
     uvicorn.run(safe_app, host='127.0.0.1', port=read_json('runtime.json')['api_port'],
-                workers=1, access_log=False, log_level='warning')
+                 workers=1, access_log=False, log_level='warning', proxy_headers=False)
 
 
 def stop_api() -> None:
@@ -499,8 +663,22 @@ def stop_api() -> None:
     write_json('processes.json', records)
 
 
+def start_upload_worker() -> None:
+    """Start the persistent supervisor only in explicitly enabled release mode."""
+    if not release_settings()['enabled']:
+        return
+    from ops import upload_worker
+    upload_worker.start_background()
+
+
+def stop_upload_worker() -> None:
+    from ops import upload_worker
+    upload_worker.stop_background()
+
+
 def stop() -> None:
     require_private()
+    stop_upload_worker()
     stop_api()
     records = read_json('processes.json')
     if same_process(records.get('db')):
@@ -553,8 +731,15 @@ def verify() -> dict:
     envelope = json.loads(body)
     assert isinstance(envelope['actions'], list)
     checks['private_workspace'] = 200
-    request('/api/calls', data=b'blocked', expected=403)
-    if not release_settings()['enabled']:
+    release_enabled = release_settings()['enabled']
+    # Valid transport headers, deliberately invalid audio: exercise validation
+    # without creating an object, recording, receipt or assignment job.
+    upload_headers = {'Content-Type': 'audio/mpeg', 'X-Recording-Name': 'verify.mp3',
+                      'X-Recording-Duration': '1', 'Origin': base}
+    upload_status = 422 if release_enabled else 403
+    request('/api/calls', data=b'not-mp3', headers=upload_headers, expected=upload_status)
+    checks['invalid_upload'] = upload_status
+    if not release_enabled:
         request('/api/calls/' + EXAMPLE + '/workspace/chat', data=b'{}', expected=403)
         checks['jobs_blocked'] = 403
     else:
@@ -567,9 +752,17 @@ def verify() -> dict:
         else:
             raise RuntimeError('Release mutation lacks authentication')
         checks['anonymous_release_chat'] = 401
-    checks['uploads_blocked'] = 403
+        try:
+            anonymous.open(urllib.request.Request(base + '/api/calls', data=b'not-mp3',
+                                                 headers=upload_headers), timeout=10)
+        except urllib.error.HTTPError as error:
+            assert error.code == 401
+        else:
+            raise RuntimeError('Release upload lacks authentication')
+        checks['anonymous_release_upload'] = 401
     with psycopg.connect(**pg_args(admin=True)) as conn:
-        assert conn.execute('SELECT count(*) FROM final_ws.action').fetchone()[0] == 0
+        existing_actions = conn.execute('SELECT count(*) FROM final_ws.action').fetchone()[0]
+        queued_jobs = conn.execute("SELECT count(*) FROM final_ws.action WHERE status IN ('pending','running')").fetchone()[0]
         assert conn.execute('SELECT count(*) FROM final_ws.recording WHERE id=%s', (EXAMPLE,)).fetchone()[0] == 1
         migrations = conn.execute('SELECT name, sha256 FROM local_deployment.migration ORDER BY name').fetchall()
         assert len(migrations) == 8
@@ -583,7 +776,6 @@ def verify() -> dict:
                                  (account['PGUSER'],)).fetchone()
             assert flags == (False, False, False, False, False)
     with psycopg.connect(**pg_args()) as conn:
-        assert conn.execute('SELECT count(*) FROM final_ws.action').fetchone()[0] == 0
         allowed = conn.execute("SELECT has_schema_privilege(current_user,'call_qa','USAGE'), has_schema_privilege(current_user,'final_ws','CREATE'), has_database_privilege(current_user,current_database(),'CREATE')").fetchone()
         assert allowed == (False, False, False)
     for password in ('', 'deliberately-invalid-local-check'):
@@ -596,7 +788,7 @@ def verify() -> dict:
         else:
             connection.close()
             raise RuntimeError('Password authentication bypass')
-    checks.update(migrations=8, queued_jobs=0, workspace_pg_persisted=True,
+    checks.update(migrations=8, existing_actions=existing_actions, queued_jobs=queued_jobs, workspace_pg_persisted=True,
                   scram_only=True, no_password_rejected=True, wrong_password_rejected=True,
                   app_and_worker_non_admin=True)
     result = {'url': base + '/calls', 'code_file': str(RUNTIME / 'access-code.txt'),
@@ -608,7 +800,8 @@ def verify() -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['bootstrap', 'start', 'stop', 'restart', 'status',
-                                           'verify', 'release-enable', 'release-disable', '_initialize', '_serve'])
+                                           'restart-api', 'worker-stop', 'verify', 'release-enable',
+                                           'release-disable', '_initialize', '_serve'])
     parser.add_argument('--package-source', type=Path)
     args = parser.parse_args()
     require_private()
@@ -628,14 +821,21 @@ def main() -> None:
     elif args.action == 'restart':
         stop()
         start()
+    elif args.action == 'restart-api':
+        stop_api()
+        start()
+    elif args.action == 'worker-stop':
+        stop_upload_worker()
     elif args.action == 'verify':
         print(json.dumps(verify(), indent=2))
     elif args.action in {'release-enable', 'release-disable'}:
         configure_release(args.action == 'release-enable')
         print(json.dumps({'release_enabled': release_settings()['enabled']}))
     elif args.action == 'status':
+        from ops import upload_worker
         records = read_json('processes.json')
         print(json.dumps({'api_alive': same_process(records.get('api')),
+                          'upload_worker': upload_worker.status(),
                           'db_alive': same_process(records.get('db')),
                           'processes': records, 'url': f"http://127.0.0.1:{read_json('runtime.json')['api_port']}/calls",
                           'code_file': str(RUNTIME / 'access-code.txt'),

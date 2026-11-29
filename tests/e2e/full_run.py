@@ -461,6 +461,27 @@ def artifacts(runtime):
     return objects
 
 
+@diagnostics.traced(
+    phase="session", step="fresh-browser", action="validate", expected_role="none"
+)
+def start_session(context, runtime, ui):
+    require(
+        not any(cookie["name"] == "skynet_recordings" for cookie in context.cookies()),
+        "Fresh browser must not have a preseeded private session cookie",
+    )
+    require(
+        get(context, runtime, "/api/calls/access")["unlocked"] is False,
+        "Fresh browser must start without private access",
+    )
+    ui.open_workspace()
+    require(
+        get(context, runtime, "/api/calls/access")["unlocked"] is True,
+        "UI automatic bootstrap must unlock the private HTTP client",
+    )
+    evidence("actual production frontend/dist loaded in real Chromium")
+    evidence("UI automatic workspace bootstrap creates real private session")
+
+
 def protected(context, runtime, recording_id, public_id, private_texts=()):
     diagnostics.mark(
         phase="authorization",
@@ -468,8 +489,19 @@ def protected(context, runtime, recording_id, public_id, private_texts=()):
         action="http-get",
         expected_role="none",
     )
+    require(
+        get(context, runtime, "/api/calls/access")["unlocked"] is False,
+        "Separate anonymous context must not share the UI session",
+    )
     for rid in (recording_id, public_id):
-        get(context, runtime, f"/api/calls/{rid}/workspace", 401)
+        denied = get(context, runtime, f"/api/calls/{rid}/workspace", 401)
+        require(
+            all(
+                text not in json.dumps(denied, ensure_ascii=False)
+                for text in (OWNER, EDIT, *private_texts)
+            ),
+            "Anonymous workspace denial must not reveal private content",
+        )
         for endpoint, payload in (
             (
                 "chat",
@@ -513,20 +545,12 @@ def protected(context, runtime, recording_id, public_id, private_texts=()):
         and "operatorName" not in descriptor,
         "Public descriptor must not reveal assigned operator",
     )
-    page = context.new_page()
-    try:
-        page.goto(
-            runtime.base + f"/calls/{recording_id}",
-            wait_until="networkidle",
-            timeout=30_000,
-        )
-        visible = page.locator("body").inner_text()
-        require(
-            all(text not in visible for text in (OWNER, EDIT, *private_texts)),
-            "Anonymous UI must not render private operator, result or feedback",
-        )
-    finally:
-        page.close()
+    # Do not navigate this context to the SPA: a trusted loopback UI visit now
+    # deliberately grants an initial session. Exercise anonymous HTTP only.
+    require(
+        get(context, runtime, "/api/calls/access")["unlocked"] is False,
+        "Anonymous HTTP checks must not acquire a private session",
+    )
     evidence(
         "anonymous public playback separated from private folders/chat/decisions/audio"
     )
@@ -622,14 +646,7 @@ def scenario(runtime):
                 + base64.b64encode(runtime.audio).decode("ascii")
             )
             evidence("system Chromium decodes the synthetic MP3")
-            ui.open()
-            evidence("actual production frontend/dist loaded in real Chromium")
-            ui.unlock(runtime.code)
-            require(
-                get(context, runtime, "/api/calls/access")["unlocked"],
-                "UI session must unlock the private HTTP client",
-            )
-            evidence("access-code UI creates real private session")
+            start_session(context, runtime, ui)
             diagnostics.mark(
                 phase="workspace",
                 step="read-private-folders",

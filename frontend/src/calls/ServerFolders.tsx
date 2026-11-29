@@ -55,8 +55,8 @@ export function ServerFolders({ legacyRecords }: { legacyRecords: FolderRecord[]
       </details>
     })}</div>
     {legacyRecords.length > 0 && <details className="operator-folder">
-      <summary><FolderIcon className="size-4" aria-hidden="true" /><span>Без назначения · только загруженные записи</span><Badge>{legacyRecords.length}</Badge></summary>
-      <p className="p-3 text-sm text-muted">Это не полная серверная папка. Старые записи без ID оператора видны только в уже загруженных страницах журнала; для остальных используйте «Загрузить больше записей» во вкладке «Все звонки».</p>
+      <summary><FolderIcon className="size-4" aria-hidden="true" /><span>Без данных о назначении · загруженные записи</span><Badge>{legacyRecords.length}</Badge></summary>
+      <p className="p-3 text-sm text-muted">Это не серверная папка. Журнал не всегда передаёт ID оператора: запись может также находиться в папке выше. Здесь только уже загруженные страницы; для остальных используйте «Загрузить больше записей» во вкладке «Все звонки».</p>
       <ul className="call-list">{legacyRecords.map(record => <li key={record.id}><RouteLink className="call-link" href={callPath(record.id)}>{record.title}</RouteLink></li>)}</ul>
     </details>}
   </div>

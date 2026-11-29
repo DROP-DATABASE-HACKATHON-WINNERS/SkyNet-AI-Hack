@@ -1,183 +1,175 @@
 import { AudioLines, Headphones, Settings } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
-import { Button, EmptyState, FileDropzone, Input, Masthead, Modal } from './components/ui'
-import { MAX_AUDIO_BYTES, prepareRecording } from './calls/audio'
+import { Button, EmptyState, Masthead, Modal } from './components/ui'
+import { prepareRecording } from './calls/audio'
 import type { CallRecord } from './calls/call-data'
 import { CallDetail } from './calls/CallDetail'
 import type { CallPlayback } from './calls/CallDetail'
 import { CallChat, SettingsDialog } from './calls/CallDialogs'
 import type { ChatMessage } from './calls/CallDialogs'
 import { demoCall } from './calls/demo-call'
-import demo from './calls/demo-call.json'
 import { CallLibrary, initialLibraryView } from './calls/CallLibrary'
-import { getRecording, listRecordings, openRecordingsWorkspace, storeRecording, validOperator } from './calls/recordings-api'
+import { getRecording, listRecordings, openRecordingsWorkspace, storeRecording } from './calls/recordings-api'
 import type { OperatorIdentity, RecordingsAccess } from './calls/recordings-api'
+import { RecordingUpload } from './calls/RecordingUpload'
 import { ManagerPanel } from './calls/ManagerPanel'
-import { ServerFolders } from './calls/ServerFolders'
+import { FeedbackDrawer } from './calls/FeedbackDrawer'
+import { createDemoReview, editDemoAnnotations } from './calls/review-api'
 import { WorkspacePanel } from './calls/WorkspacePanel'
-import type { AnnotationEdit, Review } from './calls/review-api'
+import type { Workspace, WorkspaceResult } from './calls/workspace-api'
 import { callPath, navigateTo, readRoute, RouteLink } from './routes'
+import { TranscriptionPage } from './calls/TranscriptionPage'
 import './calls/workspace.css'
 
 function initialRoute() {
   if (window.location.pathname === '/') {
-    const id = /^#call\/([A-Za-z0-9-]+)$/.exec(window.location.hash)?.[1]
-    if (id) return readRoute(callPath(id))
+    const legacyId = /^#call\/([A-Za-z0-9-]+)$/.exec(window.location.hash)?.[1]
+    if (legacyId) return readRoute(callPath(legacyId))
   }
   return readRoute()
-}
-function initialDemoReview(): Review {
-  return { summary: demo.summary, body: 'Локальный комментарий руководителя: уточните симптомы и согласуйте срок следующего контакта.',
-    findings: demo.findings.map((finding, index) => ({ ...finding, kind: 'error', id: `demo-finding-${index}`, at: demo.transcript[finding.phrase].at, end: demo.transcript[finding.phrase].end })),
-    dismissedFindings: [], marks: [] }
-}
-function readOperator(): OperatorIdentity {
-  try {
-    const value = JSON.parse(localStorage.getItem('skynet-operator-identity') ?? 'null')
-    if (value && typeof value.id === 'string' && typeof value.name === 'string' && validOperator(value)) return value
-  } catch { /* Browser storage is optional and never contains authentication. */ }
-  return { id: '', name: '' }
-}
-
-function UploadDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (file: File, operator: OperatorIdentity) => Promise<void> }) {
-  const [files, setFiles] = useState<File[]>([])
-  const [operator, setOperator] = useState(readOperator)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  return <Modal open onClose={() => { if (!busy) onClose() }} title="Добавить запись">
-    <form className="grid gap-4" onSubmit={async event => {
-      event.preventDefault()
-      if (!files[0] || busy || !validOperator(operator)) return
-      setBusy(true); setError('')
-      try {
-        const identity = { ...operator, name: operator.name.trim() }
-        await onAdd(files[0], identity)
-        try { localStorage.setItem('skynet-operator-identity', JSON.stringify(identity)) } catch { /* Non-secret convenience only. */ }
-        onClose()
-      } catch (problem) { setError(problem instanceof Error ? problem.message : 'Не удалось загрузить запись.') }
-      finally { setBusy(false) }
-    }}>
-      <p className="text-sm text-muted">MP3 или WAV до 30 МиБ. WAV преобразуется в MP3 в браузере. Загрузка не означает успешный AI-анализ.</p>
-      <label className="grid gap-2 text-sm font-semibold">Стабильный ID оператора
-        <Input required maxLength={64} pattern="[A-Za-z0-9_\-]{1,64}" placeholder="operator-001" value={operator.id} disabled={busy} onChange={event => setOperator({ ...operator, id: event.target.value })} />
-      </label>
-      <label className="grid gap-2 text-sm font-semibold">Имя оператора (до 120 символов)
-        <Input required maxLength={120} value={operator.name} disabled={busy} onChange={event => setOperator({ ...operator, name: event.target.value })} />
-      </label>
-      <p className="text-sm text-muted">Используйте один и тот же ID (1–64 символа: латинские буквы, цифры, _ или -) для всех звонков сотрудника. ID и имя — атрибуция, не учётная запись и не право доступа; только эти поля запоминаются на устройстве.</p>
-      <FileDropzone files={files} onFilesChange={setFiles} accept=".mp3,.wav" maxBytes={MAX_AUDIO_BYTES} hint="Один файл до 30 МиБ" disabled={busy} />
-      {error && <p className="text-sm text-error" role="alert">{error}</p>}
-      <div className="flex gap-2 justify-end"><Button variant="outline" onClick={onClose} disabled={busy}>Отмена</Button><Button type="submit" loading={busy} disabled={!files.length || !validOperator(operator)}>Загрузить</Button></div>
-    </form>
-  </Modal>
 }
 
 export default function App() {
   const [calls, setCalls] = useState<CallRecord[]>([demoCall])
   const [route, setRoute] = useState(initialRoute)
   const [libraryView, setLibraryView] = useState(initialLibraryView)
-  const [dialog, setDialog] = useState<'settings' | 'upload' | 'chat' | null>(null)
+  const [dialog, setDialog] = useState<'settings' | 'feedback' | 'upload' | 'chat' | null>(null)
+  const [demoReview, setDemoReview] = useState(createDemoReview)
+  const [demoDecisions, setDemoDecisions] = useState<Workspace['decisions']>([])
+  const [demoMessages, setDemoMessages] = useState<ChatMessage[]>([])
   const [access, setAccess] = useState<RecordingsAccess | null>(null)
   const [storageError, setStorageError] = useState('')
   const [recordError, setRecordError] = useState('')
+  const [uploadedId, setUploadedId] = useState<string | null>(null)
   const [cursor, setCursor] = useState<string | null>(null)
   const [loadingCatalog, setLoadingCatalog] = useState(false)
-  const [demoReview, setDemoReview] = useState(initialDemoReview)
-  const [demoChats, setDemoChats] = useState<ChatMessage[]>([])
   const playback = useRef<CallPlayback>(null)
   const main = useRef<HTMLElement>(null)
-  const catalogSequence = useRef(0)
+  const previousRoute = useRef(route)
   const routeId = route.page === 'call' ? route.id : undefined
-  const storedCall = calls.find(item => item.id === routeId)
-  const call = storedCall?.demo && storedCall.analysis.status === 'ready' ? {
-    ...storedCall, analysis: { status: 'ready' as const, result: { ...storedCall.analysis.result, summary: demoReview.summary, findings: demoReview.findings } },
-  } : storedCall
-  const hasDetails = Boolean(storedCall?.demo || storedCall?.transcript !== undefined)
-  const canRead = Boolean(access?.unlocked || access?.publicAvailable)
+  const storedCall = calls.find(({ id }) => id === routeId)
+  const call: CallRecord | undefined = storedCall?.demo && storedCall.analysis.status === 'ready'
+    ? { ...storedCall, analysis: { status: 'ready', result: { ...storedCall.analysis.result, summary: demoReview.summary, findings: demoReview.findings } } }
+    : storedCall
+  const serverWorkspace = Boolean(call && !call.demo && access?.unlocked)
+  const canReadRecordings = Boolean(access?.unlocked || access?.publicAvailable)
+  const accessNotice = !access ? 'Проверяем доступность рабочего пространства…' : access.unlocked
+    ? 'Серверная сессия открыта. Доступность хранилища, базы и worker проверяется отдельно при обращении.'
+    : access.publicAvailable ? 'Частная сессия недоступна. Доступны публичные записи и локальное демо; загрузка, история и решения отключены.'
+    : 'Серверное рабочее пространство недоступно. Доступно только локальное демо.'
 
   useEffect(() => {
-    function updateRoute() { setRoute(readRoute()); setDialog(null); setRecordError('') }
+    function updateRoute() { setRoute(readRoute()); setDialog(null) }
     const initial = initialRoute()
     if (window.location.pathname === '/') window.history.replaceState(null, '', initial.page === 'call' ? callPath(initial.id) : '/calls')
     window.addEventListener('popstate', updateRoute)
     return () => window.removeEventListener('popstate', updateRoute)
   }, [])
+
   useEffect(() => {
     let mounted = true
     void openRecordingsWorkspace().then(next => { if (mounted) setAccess(next) })
-      .catch(() => { if (mounted) setStorageError('Не удалось проверить доступ к журналу. Доступно локальное демо.') })
-    return () => { mounted = false; catalogSequence.current++ }
+      .catch(() => { if (mounted) setStorageError('Bootstrap и проверка существующей сессии недоступны. Работает только локальное демо.') })
+    return () => { mounted = false }
   }, [])
-  useEffect(() => { if (canRead) void loadCatalog() }, [canRead, access?.unlocked])
+
   useEffect(() => {
-    if (!routeId || hasDetails || !canRead) return
+    if (!canReadRecordings || route.page !== 'library') return
     const controller = new AbortController()
+    void loadCatalog(undefined, controller.signal)
+    return () => controller.abort()
+  }, [canReadRecordings, access?.unlocked, route.page])
+
+  useEffect(() => {
     setRecordError('')
+    if (!routeId || routeId === demoCall.id || !canReadRecordings) return
+    const controller = new AbortController()
     void getRecording(routeId, controller.signal).then(record => {
-      if (!controller.signal.aborted) setCalls(current => [...current.filter(item => item.id !== record.id), { ...record, transcript: record.transcript ?? null }])
+      if (!controller.signal.aborted) setCalls(current => current.some(item => item.id === record.id)
+        ? current.map(item => item.id === record.id ? { ...item, ...record } : item) : [...current, record])
     }).catch(problem => { if (!controller.signal.aborted) setRecordError(problem.message) })
     return () => controller.abort()
-  }, [routeId, hasDetails, canRead, access?.unlocked])
-  useEffect(() => { main.current?.focus({ preventScroll: true }); window.scrollTo(0, 0) }, [route])
+  }, [canReadRecordings, access?.unlocked, routeId])
 
-  async function loadCatalog(next?: string) {
-    const sequence = ++catalogSequence.current
+  useEffect(() => {
+    if (previousRoute.current === route) return
+    previousRoute.current = route
+    main.current?.focus({ preventScroll: true }); window.scrollTo(0, 0)
+  }, [route])
+
+  async function loadCatalog(next?: string, signal?: AbortSignal) {
     setLoadingCatalog(true); setStorageError('')
     try {
-      const page = await listRecordings(next)
-      if (sequence !== catalogSequence.current) return
+      const page = await listRecordings(next, signal)
+      if (signal?.aborted) return
       setCalls(current => {
         const merged = new Map(current.map(record => [record.id, record]))
         page.records.forEach(record => merged.set(record.id, { ...merged.get(record.id), ...record }))
-        return [...merged.values()]
+        return Array.from(merged.values())
       })
       setCursor(page.cursor)
-    } catch (problem) { if (sequence === catalogSequence.current) setStorageError(problem instanceof Error ? problem.message : 'Не удалось загрузить журнал.') }
-    finally { if (sequence === catalogSequence.current) setLoadingCatalog(false) }
-  }
-  async function addRecording(file: File, operator: OperatorIdentity) {
-    const prepared = await prepareRecording(file)
-    const record = await storeRecording(prepared, operator)
-    setCalls(current => [{ ...record, operatorId: operator.id, operatorName: operator.name }, ...current.filter(item => item.id !== record.id)])
-    setLibraryView(initialLibraryView); navigateTo(callPath(record.id))
-    toast.success('Аудиозапись сохранена. Состояние обработки доступно в рабочем пространстве.')
-  }
-  async function editDemo(change: AnnotationEdit) {
-    setDemoReview(current => {
-      if (change.action === 'add_mark') return { ...current, marks: [...current.marks, { id: crypto.randomUUID(), ranges: change.ranges }] }
-      if (change.action === 'remove_mark') return { ...current, marks: current.marks.filter(item => item.id !== change.id) }
-      if (change.action === 'dismiss_finding') {
-        const item = current.findings.find(item => item.id === change.id)
-        return item ? { ...current, findings: current.findings.filter(item => item.id !== change.id), dismissedFindings: [...current.dismissedFindings, item] } : current
-      }
-      const item = current.dismissedFindings.find(item => item.id === change.id)
-      return item ? { ...current, dismissedFindings: current.dismissedFindings.filter(item => item.id !== change.id), findings: [...current.findings, item] } : current
-    })
-    return true
+    } catch (problem) {
+      if (!signal?.aborted) setStorageError(problem instanceof Error ? problem.message : 'Не удалось загрузить записи.')
+    } finally { if (!signal?.aborted) setLoadingCatalog(false) }
   }
 
+  async function addRecording(file: File, operator?: OperatorIdentity) {
+    const stored = await storeRecording(await prepareRecording(file), operator)
+    setUploadedId(stored.id)
+    setCalls(current => [stored, ...current.filter(record => record.id !== stored.id)])
+    setLibraryView(initialLibraryView); setDialog(null); navigateTo(callPath(stored.id))
+    toast.success('Аудио сохранено. Готовность обработки смотрите в карточке.')
+  }
+
+  const demoResult: WorkspaceResult = {
+    version: 1, summary: demoReview.summary,
+    segments: demoCall.analysis.status === 'ready' ? demoCall.analysis.result.transcript.map((segment, index) => ({
+      id: String(index), speaker: segment.speaker, text: segment.text, startMs: segment.at * 1000,
+    })) : [],
+    findings: [
+      ...demoReview.findings.map(item => ({ id: item.id, text: `${item.title}. ${item.detail}`, recommendation: item.suggestedReply || item.improvement, segmentIds: [String(item.phrase)] })),
+      ...demoReview.marks.map(mark => ({ id: mark.id, text: 'Ошибка отмечена вручную', recommendation: '', segmentIds: [...new Set(mark.ranges.map(range => String(range.phrase)))] })),
+    ],
+    feedback: null,
+  }
+  demoResult.feedback = demoResult.findings.flatMap(finding => {
+    const decision = demoDecisions.filter(item => item.findingId === finding.id).at(-1)
+    return decision && decision.decision !== 'reject' ? [decision.decision === 'edit' ? decision.text || '' : finding.recommendation] : []
+  }).join('\n\n')
+
   return <>
-    <Masthead brand={<RouteLink href="/calls" className="call-brand"><span><AudioLines className="size-5" aria-hidden="true" /></span><strong>SkyNet</strong><span className="brand-context">Разбор звонков</span></RouteLink>}>
-      <Button variant="on-dark" onClick={() => setDialog('settings')} aria-haspopup="dialog"><Settings className="size-4" aria-hidden="true" /> {access?.unlocked ? 'Настройки' : 'Открыть доступ'}</Button>
+    <Masthead brand={<RouteLink href="/calls" className="call-brand">
+      <span><AudioLines className="size-5" aria-hidden="true" /></span><strong>SkyNet</strong><span className="brand-context">Анализ звонков</span>
+    </RouteLink>}>
+      <div className="flex items-center gap-2">
+        <Button variant="on-dark" onClick={() => navigateTo('/transcribe')}>Транскрибатор</Button>
+        <Button variant="on-dark" className="settings-trigger" aria-haspopup="dialog" aria-label="Состояние подключения" onClick={() => setDialog('settings')}><Settings className="size-4" aria-hidden="true" /><span className="hidden sm:inline">Подключение</span></Button>
+      </div>
     </Masthead>
     <main ref={main} className={`call-workspace${route.page === 'library' ? ' workspace-library' : ''}`} tabIndex={-1}>
-      {route.page === 'library' ? <CallLibrary calls={calls} view={libraryView} onViewChange={setLibraryView}
-        onUpload={access?.unlocked ? () => setDialog('upload') : undefined}
-        onMore={cursor && access?.unlocked ? () => void loadCatalog(cursor) : undefined}
-        serverFolders={access?.unlocked ? <ServerFolders legacyRecords={calls.filter(item => !item.demo && !item.operatorId)} /> : undefined}
-        loading={loadingCatalog} notice={storageError || (!access?.unlocked ? 'Доступны локальное синтетическое демо и разрешённые публичные записи. Закрытый журнал, папки и загрузка требуют код доступа.' : undefined)} /> :
-        call ? <CallDetail key={call.id} call={call} playback={playback} onChat={() => setDialog('chat')}
-          annotations={call.demo ? { review: demoReview, busy: false, edit: editDemo } : undefined}
-          managerPanel={call.demo ? <ManagerPanel review={demoReview} onChange={setDemoReview} onJump={at => playback.current?.jump(at)} /> : undefined}
-          workspace={!call.demo ? access?.unlocked ? <WorkspacePanel key={call.id} callId={call.id} chatOpen={dialog === 'chat'} onCloseChat={() => setDialog(null)} onJump={at => playback.current?.jump(at)} /> :
-            <div className="call-section"><p>Публичное аудио можно прослушать. Серверные чат, разбор и решения доступны только после ввода кода.</p><Button variant="outline" onClick={() => setDialog('settings')}>Открыть доступ</Button></div> : undefined} /> :
-          <div className="space-y-4"><EmptyState icon={Headphones} title={route.page === 'missing' ? 'Страница не найдена' : !recordError && (!access || canRead) ? 'Загружаем запись…' : 'Запись недоступна'} description={recordError || storageError || 'Для закрытой записи откройте доступ через настройки.'} /><RouteLink href="/calls" className="call-breadcrumb">Вернуться в журнал</RouteLink></div>}
+      {route.page === 'transcribe' ? <TranscriptionPage available={Boolean(access?.unlocked)} onAdd={addRecording} /> : route.page === 'library' ? <CallLibrary calls={calls} view={libraryView} onViewChange={setLibraryView}
+        onUpload={access?.unlocked ? () => setDialog('upload') : undefined} serverFolders={Boolean(access?.unlocked)}
+        onMore={cursor && access?.unlocked ? () => void loadCatalog(cursor) : undefined} onRefresh={canReadRecordings ? () => void loadCatalog() : undefined}
+        loading={loadingCatalog} notice={storageError || accessNotice} /> : call ? <>
+          {recordError && <p className="text-sm text-error" role="alert">{recordError} Показаны ранее загруженные данные.</p>}
+          <CallDetail key={call.id} call={call} playback={playback} onChat={() => setDialog('chat')} showTranscript={!serverWorkspace}
+            annotations={call.demo ? { review: demoReview, busy: false, edit: async edit => { setDemoReview(current => editDemoAnnotations(current, edit)); return true } } : undefined}
+            managerPanel={call.demo ? <ManagerPanel review={demoReview} onSummary={summary => setDemoReview(current => ({ ...current, summary }))}
+              onJump={at => playback.current?.jump(at)} onFeedback={() => setDialog('feedback')} /> : serverWorkspace ? <WorkspacePanel key={call.id} callId={call.id} autoStart={uploadedId === call.id}
+                chatOpen={dialog === 'chat'} onCloseChat={() => setDialog(null)} onJump={at => playback.current?.jump(at)} /> : undefined} />
+          {!call.demo && !serverWorkspace && <p className="text-sm text-muted" role="status">{storageError || accessNotice}</p>}
+        </> : <div className="space-y-4">
+          <EmptyState icon={Headphones} title={!recordError && (!access || canReadRecordings) && !storageError ? 'Загружаем звонок…' : 'Звонок недоступен'} description={recordError || storageError || accessNotice} />
+          <RouteLink href="/calls" className="call-breadcrumb">Вернуться в журнал</RouteLink>
+        </div>}
     </main>
-    {dialog === 'upload' && access?.unlocked && <UploadDialog onClose={() => setDialog(null)} onAdd={addRecording} />}
-    {dialog === 'settings' && <SettingsDialog open access={access} onClose={() => setDialog(null)} onUnlock={setAccess} />}
-    {call?.demo && <CallChat key={call.id} open={dialog === 'chat'} call={call} messages={demoChats} onClose={() => setDialog(null)} onAppend={message => setDemoChats(current => [...current, message])} />}
-    {dialog === 'chat' && call && !call.demo && !access?.unlocked && <Modal open title="Закрытое рабочее пространство" onClose={() => setDialog(null)}><p className="mb-4">Публичность аудио не открывает приватную историю разбора.</p><Button onClick={() => setDialog('settings')}>Ввести код доступа</Button></Modal>}
+    {dialog === 'upload' && <Modal open onClose={() => setDialog(null)} title="Добавить запись"><RecordingUpload available={Boolean(access?.unlocked)} onAdd={addRecording} /></Modal>}
+    {call?.demo && <FeedbackDrawer open={dialog === 'feedback'} result={demoResult} decisions={demoDecisions} local disabled={false}
+      onClose={() => setDialog(null)} onJump={at => playback.current?.jump(at)} onDecide={(findingId, decision, text) => setDemoDecisions(current => [...current, { findingId, decision, text: text ?? null, resultVersion: 1 }])} />}
+    <SettingsDialog open={dialog === 'settings'} access={access} onClose={() => setDialog(null)} />
+    {call && !serverWorkspace && <CallChat key={`chat:${call.id}`} open={dialog === 'chat'} call={call} messages={call.demo ? demoMessages : []}
+      onClose={() => setDialog(null)} onAppend={message => setDemoMessages(current => [...current, message])} />}
     <Toaster position="bottom-right" richColors closeButton containerAriaLabel="Уведомления SkyNet" toastOptions={{ closeButtonAriaLabel: 'Закрыть уведомление' }} />
   </>
 }

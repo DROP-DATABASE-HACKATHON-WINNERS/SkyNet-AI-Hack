@@ -115,12 +115,22 @@
   .finding { flex-wrap: wrap; }
   .finding strong { display: block; }
 }
-.annotation-toolbar { position: sticky; top: .5rem; z-index: 2; display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; padding: .5rem; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: .75rem; }
+.annotation-guide { display: grid; justify-items: start; gap: .45rem; margin-block: .75rem; padding: .75rem; background: var(--color-inset); border-radius: .75rem; }
+.annotation-selection { margin-block: .5rem; }
 .annotation-saved { margin-block: .75rem; font-size: .875rem; }
 .annotation-saved summary { cursor: pointer; font-weight: 600; }
 .annotation-saved li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; overflow-wrap: anywhere; }
 .transcript-editing .transcript-phrase { cursor: text; user-select: text; }
-.phrase-mark { color: inherit; background: #ffedac; border-radius: .2em; }
-.workspace-evidence { scroll-margin-top: 5rem; border-radius: 0.75rem; padding: 0.75rem; }
-.workspace-evidence.evidence-focused { background: #fff4cc; box-shadow: inset 3px 0 #b58a16; }
-.workspace-evidence:focus { outline: 2px solid #355b75; outline-offset: 2px; }
+.phrase-mark { color: var(--color-error); background: var(--color-error-soft); border-radius: .2em; text-decoration: underline dotted; text-underline-offset: .2em; }
+.workspace-evidence { scroll-margin-block: 6rem; border: 2px solid transparent; border-radius: .75rem; padding: .75rem; }
+.workspace-evidence.evidence-annotated { border-inline-start-color: var(--color-error); background: var(--color-error-soft); }
+.workspace-inline-finding { display: grid; gap: .35rem; overflow-wrap: anywhere; }
+.workspace-evidence.evidence-focused { border-color: var(--color-brand); background: var(--color-inset); }
+.workspace-evidence:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+.feedback-comparison { display: grid; gap: .5rem; }
+.feedback-comparison > div { display: grid; gap: .35rem; justify-items: start; min-width: 0; padding: .65rem; border-radius: .65rem; overflow-wrap: anywhere; }
+.feedback-original { background: var(--color-error-soft); }
+.feedback-replacement { background: var(--color-inset); }
+@media (min-width: 640px) {
+  .feedback-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

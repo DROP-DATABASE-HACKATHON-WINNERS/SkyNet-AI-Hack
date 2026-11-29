@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 from urllib.parse import unquote
 from uuid import uuid4
 
-from core.workspace_chat import confirmed_feedback, plan_chat
+from core.workspace_chat import plan_chat
+from core.workspace_jobs import SAFE_FAILURES
+from core.workspace_report import apply_review, public_findings, public_segments
 
 Row = dict[str, Any]
 if TYPE_CHECKING:
@@ -118,8 +120,9 @@ def result_metadata(value: Row) -> Row:
             notices = safe_notice(value[key], [128, 8192])
             if notices is not None or value[key] is None:
                 metadata[key] = notices
-    if isinstance(value.get("reviewComplete"), bool):
-        metadata["reviewComplete"] = value["reviewComplete"]
+    for key in ("reviewComplete", "analysisPending"):
+        if isinstance(value.get(key), bool):
+            metadata[key] = value[key]
     for key in ("feedbackReadiness", "feedbackStatus"):
         readiness = value.get(key)
         if isinstance(readiness, str) and readiness in FEEDBACK_READINESS:
@@ -156,7 +159,7 @@ def operator_headers(
 
 
 def connect() -> Connection:
-    # Keep legacy uploads independent of PostgreSQL availability/dependencies.
+    # Import lazily; merely importing the API does not connect to PostgreSQL.
     import psycopg
     from psycopg.rows import dict_row
 
@@ -209,8 +212,13 @@ def locked_recording(conn: Connection, recording_id: str, details: Row) -> Row:
             (*owner, recording_id),
         )
         row["operator_id"], row["operator_name"] = owner
-    if row["operator_id"] is not None and not row["initial_asr_queued"]:
-        enqueue(conn, recording_id, "asr", snapshot_id(metadata))
+    # Only newly admitted server uploads opt in. Old assigned recordings must
+    # not enqueue inference merely because somebody opens their workspace.
+    if metadata.get("auto-process") == "1" and not row["initial_asr_queued"]:
+        snapshot = snapshot_id(metadata) if "block5-snapshot-id" in metadata else None
+        if not snapshot or not re.fullmatch(r"[0-9a-f]{64}", snapshot):
+            raise WorkspaceError(503, "Не найден закреплённый снимок для обработки записи.")
+        enqueue(conn, recording_id, "asr", snapshot)
         conn.execute(
             "UPDATE final_ws.recording SET initial_asr_queued = true WHERE id = %s",
             (recording_id,),
@@ -257,15 +265,26 @@ def read_result(row: Row, load: ResultLoader) -> Row | None:
     ids = [str(finding["id"]) for finding in value["findings"]]
     if len(ids) != len(set(ids)):
         raise ValueError("Duplicate finding identifiers")
+    findings = public_findings(value["findings"])
     # An allowlist prevents outputs (internal S3 keys) or worker diagnostics leaking.
-    return {
+    result = {
         "version": value["version"],
-        "segments": value["segments"],
+        "segments": public_segments(value["segments"], findings),
         "summary": value.get("summary", ""),
-        "findings": value["findings"],
+        "findings": findings,
+        "recommendations": value.get("recommendations", []),
         "feedback": "",
+        "block7Report": None,
         **result_metadata(value),
     }
+    report = value.get("block7Report")
+    if isinstance(report, dict):
+        result["block7Report"] = {
+            key: report[key]
+            for key in ("feedback", "items", "pattern", "dialogue", "decisions")
+            if key in report
+        }
+    return result
 
 
 def current_decisions(conn: Connection, recording_id: str) -> list[Row]:
@@ -279,9 +298,7 @@ def current_decisions(conn: Connection, recording_id: str) -> list[Row]:
 def result_with_feedback(conn: Connection, row: Row, load: ResultLoader) -> Row | None:
     result = read_result(row, load)
     if result is not None:
-        result["feedback"] = confirmed_feedback(
-            result, current_decisions(conn, row["id"])
-        )
+        apply_review(result, current_decisions(conn, row["id"]))
     return result
 
 
@@ -294,10 +311,20 @@ def workspace(conn: Connection, row: Row, result: Row | None) -> Row:
         (recording_id,),
     ).fetchall()
     actions = conn.execute(
-        "SELECT id, kind, stage, status FROM final_ws.action "
+        "SELECT id, kind, stage, status, error FROM final_ws.action "
         "WHERE recording_id = %s ORDER BY ordinal",
         (recording_id,),
     ).fetchall()
+    for action in actions:
+        # Do not return arbitrary DB/SDK/model messages even for older actions.
+        code = action.get("error")
+        action["error"] = (
+            code
+            if action["status"] == "failed"
+            and isinstance(code, str)
+            and code in SAFE_FAILURES | {"pipeline_failed"}
+            else "pipeline_failed" if action["status"] == "failed" else None
+        )
     # API edits retain an audit trail. Also include decisions copied by the worker
     # for unchanged evidence, even though those have no API audit event.
     history = conn.execute(
@@ -399,9 +426,7 @@ def mutate(
         if kind == "decision":
             save_decision(conn, row, payload, result)
             if result is not None:
-                result["feedback"] = confirmed_feedback(
-                    result, current_decisions(conn, recording_id)
-                )
+                apply_review(result, current_decisions(conn, recording_id))
         elif kind == "chat":
             plan = plan_chat(
                 payload["text"], payload.get("stage"), row["clarification"], result

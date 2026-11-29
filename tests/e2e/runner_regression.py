@@ -5,10 +5,14 @@ import json
 import unittest
 from contextlib import redirect_stdout
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.e2e import full_run as runner
+from tests.e2e import server
+from tests.e2e.browser_flow import UI
+from tests.e2e.runtime import Runtime
 
 STAGES = ["summary", "feedback"]
 
@@ -98,6 +102,144 @@ class ScriptedRuntime:
 
 
 class RunnerChecks(unittest.TestCase):
+    def test_fresh_session_requires_ui_bootstrap_between_access_checks(self):
+        context = Mock()
+        context.cookies.return_value = []
+        events = []
+        ui = SimpleNamespace(open_workspace=lambda: events.append("ui-bootstrap"))
+
+        def access(*_):
+            events.append("access")
+            return {"unlocked": len(events) > 1}
+
+        with redirect_stdout(io.StringIO()), patch.object(runner, "get", access):
+            runner.start_session(context, None, ui)
+        self.assertEqual(events, ["access", "ui-bootstrap", "access"])
+        for cookie, statuses in (
+            ([{"name": "skynet_recordings"}], [False, True]),
+            ([], [True, True]),
+            ([], [False, False]),
+        ):
+            with self.subTest(cookie=bool(cookie), statuses=statuses):
+                context.cookies.return_value = cookie
+                with (
+                    redirect_stdout(io.StringIO()),
+                    patch.object(
+                        runner, "get", side_effect=[{"unlocked": s} for s in statuses]
+                    ),
+                    self.assertRaises(AssertionError),
+                ):
+                    runner.start_session(context, None, ui)
+
+    def test_bootstrap_response_wait_is_installed_before_navigation(self):
+        page = Mock()
+        ui = UI(page, "http://127.0.0.1:8123")
+        response = Mock(status=200)
+        response.json.return_value = {"unlocked": True}
+        wait = page.expect_response.return_value
+        wait.__enter__ = Mock(return_value=SimpleNamespace(value=response))
+        wait.__exit__ = Mock(return_value=False)
+
+        def navigate():
+            wait.__enter__.assert_called_once()
+
+        with (
+            redirect_stdout(io.StringIO()),
+            patch.object(ui, "open", side_effect=navigate) as opened,
+        ):
+            ui.open_workspace()
+        opened.assert_called_once_with()
+        predicate = page.expect_response.call_args.args[0]
+        reply = SimpleNamespace(
+            url=ui.base + "/api/calls/workspace",
+            request=SimpleNamespace(method="POST"),
+        )
+        self.assertTrue(predicate(reply))
+        reply.request.method = "GET"
+        self.assertFalse(predicate(reply))
+        reply.request.method = "POST"
+        reply.url = ui.base + "/api/calls/session"
+        self.assertFalse(predicate(reply))
+        for status, unlocked in ((403, False), (200, False)):
+            response.status = status
+            response.json.return_value = {"unlocked": unlocked}
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.object(ui, "open"),
+                self.assertRaises(AssertionError),
+            ):
+                ui.open_workspace()
+
+    def test_launcher_uses_actual_port_and_untrusted_proxy_headers(self):
+        args = SimpleNamespace(port=8123, dist=Path("dist"), public_manifest=Mock())
+        app, router, uvicorn = Mock(), object(), Mock()
+        create_app, create_router = Mock(return_value=app), Mock(return_value=router)
+        with (
+            patch.object(server.argparse.ArgumentParser, "parse_args", return_value=args),
+            patch.object(server, "install_network_guard"),
+            patch.dict(
+                "sys.modules",
+                {
+                    "uvicorn": uvicorn,
+                    "api.main": SimpleNamespace(create_app=create_app),
+                    "api.local_session": SimpleNamespace(create_router=create_router),
+                    "api.recordings": SimpleNamespace(PUBLIC_RECORDING_IDS=("public",)),
+                },
+            ),
+        ):
+            server.main()
+        create_router.assert_called_once_with(args.port)
+        create_app.assert_called_once_with(static_dir=args.dist)
+        app.include_router.assert_called_once_with(router)
+        uvicorn.run.assert_called_once_with(
+            app,
+            host="127.0.0.1",
+            port=args.port,
+            access_log=False,
+            log_level="critical",
+            proxy_headers=False,
+        )
+
+    def test_only_api_child_opts_in_to_local_session(self):
+        runtime = Runtime.__new__(Runtime)
+        runtime.temp, runtime.app_port = Path("disposable"), 8123
+        runtime.base = "http://127.0.0.1:8123"
+        runtime.env = {"APP_ENV": "test"}
+        runtime.spawn, runtime.wait_http = Mock(), Mock()
+        with redirect_stdout(io.StringIO()):
+            runtime.start_server()
+        self.assertEqual(runtime.env, {"APP_ENV": "test"})
+        self.assertEqual(
+            runtime.spawn.call_args.kwargs["env"],
+            {"APP_ENV": "development", "SKYNET_LOCAL_BROWSER_SESSION": "1"},
+        )
+
+    def test_anonymous_checks_never_open_ui_or_bootstrap(self):
+        runtime = SimpleNamespace(base="http://127.0.0.1:8123")
+        context = Mock(spec=["request"])
+
+        def get(url, **_):
+            path = url.removeprefix(runtime.base)
+            if path == "/api/calls/access":
+                status, body = 200, {"unlocked": False}
+            elif path in ("/api/calls/public", "/api/calls/public/audio"):
+                status, body = 200, {"id": "public"}
+            else:
+                status, body = 401, {"detail": "Private access required"}
+            return SimpleNamespace(status=status, json=lambda: body)
+
+        context.request.get.side_effect = get
+        context.request.post.return_value = SimpleNamespace(status=401, json=dict)
+        with redirect_stdout(io.StringIO()):
+            runner.protected(context, runtime, "private", "public", ("private text",))
+        self.assertEqual(context.request.post.call_count, 4)
+        self.assertTrue(
+            all(
+                call.args[0].endswith(("/workspace/chat", "/workspace/decision"))
+                for call in context.request.post.call_args_list
+            )
+        )
+
     def test_two_proven_no_claims_then_processing(self):
         case = ScriptedRuntime(
             [state()] * 5 + [state("running", 11), state("succeeded", 12, 2)],

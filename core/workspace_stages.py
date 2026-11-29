@@ -2,7 +2,8 @@
 
 Only execute() performs work; importing this module never loads models or reads
 credentials. The worker supplies audio as original MP3 bytes, outputs keyed by
-stage, and supervisor decisions. Technical absence raises StageUnavailable.
+stage, and supervisor decisions. Required-stage absence raises StageUnavailable;
+unavailable B3 assessment is explicitly partial/not_assessed, never error-free.
 
 Runtime: B1 needs ffmpeg/ffprobe, local BLOCK1_ASR_DIR/BLOCK1_DIAR_DIR snapshots
 and the CUDA dependencies of block1_runtime. Mixed audio is the conservative
@@ -61,18 +62,24 @@ def _emotion_context(context: dict[str, Any]) -> dict[str, Any]:
     source = _prior(context, "emotions")
     fields = (
         "segmentId", "sourceSegmentId", "T", "A", "S", "score", "basis",
-        "quote", "reason", "audio_reason", "startMs", "endMs",
+        "quote", "reason", "audio_reason", "text_reason", "startMs", "endMs",
     )
     rows = source.get("emotions", [])
+    rows = rows if isinstance(rows, list) else []
+    limitations = list(source.get("limitations", [])) if source else []
+    if not rows:
+        limitations.append("emotion_annotations_unavailable")
+    if any(isinstance(row, dict) and row.get("T") is None for row in rows):
+        limitations.append("text_evidence_unavailable_or_unclear")
+    if any(isinstance(row, dict) and row.get("A") is None for row in rows):
+        limitations.append("acoustic_evidence_unavailable")
     return {
-        "status": source.get("status", "partial"),
+        "status": "partial" if limitations else source.get("status", "partial"),
         "emotions": [
             {key: deepcopy(row[key]) for key in fields if key in row}
             for row in rows if isinstance(row, dict)
-        ] if isinstance(rows, list) else [],
-        "limitations": deepcopy(source.get("limitations", [])) if source else [
-            "emotion_annotations_unavailable"
         ],
+        "limitations": sorted(set(limitations)),
     }
 
 
@@ -168,6 +175,10 @@ def _aligned_words(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if not isinstance(word, dict):
                 continue
             start, end = _bounds(word)
+            if "start_ms" not in word and "end_ms" not in word:
+                start, end = _bounds({
+                    "start_ms": word.get("startMs"), "end_ms": word.get("endMs"),
+                })
             begin, finish = word.get("char_start"), word.get("char_end")
             if (
                 type(begin) is not int
@@ -229,7 +240,24 @@ def _mapped_findings(
     segments: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     mapped = []
+    source_text = {segment["id"]: segment["text"] for segment in segments}
     for entry in entries:
+        citations = []
+        for first, last in entry["spans"]:
+            selected = [word for word in words if first <= word["id"] <= last]
+            by_segment: dict[str, list[dict[str, Any]]] = {}
+            for word in selected:
+                by_segment.setdefault(word["segmentId"], []).append(word)
+            for identifier, cited_words in by_segment.items():
+                citations.append({
+                    "segmentId": identifier,
+                    "wordIds": [word["id"] for word in cited_words],
+                    "quote": source_text[identifier][
+                        cited_words[0]["char_start"]:cited_words[-1]["char_end"]
+                    ],
+                    "startMs": min(word["start_ms"] for word in cited_words),
+                    "endMs": max(word["end_ms"] for word in cited_words),
+                })
         cited = {
             word["segmentId"]
             for first, last in entry["spans"]
@@ -247,6 +275,7 @@ def _mapped_findings(
                 "id": f"finding-{digest}",
                 "text": entry["comment"],
                 "recommendation": entry["action"],
+                "citations": citations,
                 "segmentIds": [
                     segment["id"] for segment in segments if segment["id"] in cited
                 ],
@@ -255,10 +284,67 @@ def _mapped_findings(
     return mapped
 
 
+def _normalize_analysis_reply(role: str, reply: Any) -> Any:
+    """Normalize representation only, never invent categories or span endpoints."""
+    if not isinstance(reply, dict):
+        return reply
+    result = deepcopy(reply)
+    aliases = {"logic": "logical", "fact": "factual", "recommendations": "recommendation"}
+    for field in (("items",) if role != "reviewer" else ("requests",)):
+        rows = result.get(field, [])
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            category = row.get("category")
+            if isinstance(category, str):
+                category = category.strip().lower()
+                row["category"] = aliases.get(category, category)
+            spans = row.get("spans")
+            if isinstance(spans, list) and len(spans) == 2 and all(
+                type(value) is int or isinstance(value, str) for value in spans
+            ):
+                spans = [spans]
+            if isinstance(spans, list):
+                normalized = []
+                for span in spans:
+                    if isinstance(span, dict) and set(span) == {"start", "end"}:
+                        span = [span["start"], span["end"]]
+                    if isinstance(span, (list, tuple)):
+                        span = [
+                            int(value)
+                            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value)
+                            else value for value in span
+                        ]
+                    normalized.append(span)
+                row["spans"] = normalized
+    return result
+
+
 def _analysis(context: dict[str, Any]) -> dict[str, Any]:
+    # Transcript validity is mandatory. Wider B3 absence is a partial, unassessed
+    # result, never an empty successful inspection. B2 gateway failures still raise.
+    _segments(context)
+    try:
+        return _run_analysis(context)
+    except StageUnavailable as error:
+        reason = str(error)
+    except ImportError:
+        reason = "analysis_dependency_unavailable"
+    except Exception:  # noqa: BLE001 -- dependency errors may contain private data
+        reason = "analysis_dependency_or_upstream_unavailable"
+    return {
+        "status": "partial", "findings": [], "recommendations": [],
+        "assessment": "not_assessed", "limitations": [reason, "analysis_not_completed"],
+        "projection": {"citeable_words": None, "findings_complete": False},
+    }
+
+
+def _run_analysis(context: dict[str, Any]) -> dict[str, Any]:
     from core.block3 import analyze
-    from core.block3.transport import Config, HTTPAdapters
-    from core.block3.validation import parse_call
+    from core.block3.transport import Config, HTTPAdapters, TransportError
+    from core.block3.validation import parse_call, parse_worker_items
     from core.block5.schemas import FactRequest
     from core.workspace_policy import PolicyClient, PolicyConflict, PolicyError
 
@@ -268,7 +354,10 @@ def _analysis(context: dict[str, Any]) -> dict[str, Any]:
     snapshot = context.get("snapshotId")
     if not isinstance(snapshot, str) or re.fullmatch(r"[0-9a-f]{64}", snapshot) is None:
         raise StageUnavailable("fact_sha_snapshot_not_configured")
-    config = Config.from_env()
+    try:
+        config = Config.from_env()
+    except ValueError:
+        raise StageUnavailable("analysis_not_configured") from None
     policy_origin = _endpoint_origin(config.policy_url, "/policy/check")
     _endpoint_origin(config.fact_url, "/fact")
     policy = PolicyClient(policy_origin)  # No editor credential on the analysis path.
@@ -310,9 +399,50 @@ def _analysis(context: dict[str, Any]) -> dict[str, Any]:
         },
         "emotions": _emotion_context(context),
     }
-    parse_call(call)  # Validate before any chargeable model request.
+    call_data = parse_call(call)  # Validate before any chargeable model request.
     adapters = HTTPAdapters(config)
     policy_failures: list[str] = []
+    response_limits: list[str] = []
+    if any(word["speaker"] == "unknown" for word in words):
+        response_limits.append("speaker_roles_partial")
+
+    async def ask(role: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if role == "factchecker" and not any(
+            word["speaker"] == "operator" for word in words
+        ):
+            response_limits.append("operator_role_unavailable_factcheck_not_run")
+            return {"items": []}
+        reply = _normalize_analysis_reply(role, await adapters.ask(role, payload))
+        if (
+            role == "reviewer"
+            or not isinstance(reply, dict)
+            or not isinstance(reply.get("items"), list)
+        ):
+            return reply
+        selected = []
+        existing = set(payload.get("existing_ids", []))
+        identifiers = [
+            item["id"] for item in reply["items"]
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ]
+        for item in reply["items"]:
+            try:
+                parsed = parse_worker_items(role, {"items": [item]}, call_data, existing)
+                if identifiers.count(parsed[0].item_id) != 1:
+                    raise ValueError("ambiguous duplicate candidate")
+                # A span across missing words cannot establish an uninterrupted
+                # quote. Keep it out rather than silently joining disjoint text.
+                if any(
+                    last - first + 1 != sum(first <= word["id"] <= last for word in words)
+                    for first, last in parsed[0].spans
+                ):
+                    raise ValueError("span crosses unaligned words")
+            except (ValueError, TypeError):
+                response_limits.append("analysis_candidate_invalid_or_unattributed")
+                continue
+            existing.add(parsed[0].item_id)
+            selected.append(item)
+        return {"items": selected}
 
     async def check(payload: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -331,20 +461,29 @@ def _analysis(context: dict[str, Any]) -> dict[str, Any]:
             raise StageUnavailable("fact_snapshot_mismatch")
         return await adapters.fact(payload)
 
-    report = asyncio.run(analyze(call, ask=adapters.ask, policy=check, fact=fact))
+    try:
+        report = asyncio.run(analyze(call, ask=ask, policy=check, fact=fact))
+    except TransportError:
+        raise StageUnavailable("analysis_model_gateway_unavailable") from None
+    except (TypeError, ValueError):
+        raise StageUnavailable("analysis_model_or_tool_response_invalid") from None
     unavailable = any(
         evidence.get("status") == "unavailable"
         for round_record in report["history"]
         for item in round_record.get("items", [])
         for evidence in item.get("evidence", [])
     )
-    limitations = sorted(set(policy_failures))
+    limitations = sorted(set(policy_failures + response_limits))
+    limitations.extend(call["emotions"]["limitations"])
+    if call["emotions"]["status"] != "ready":
+        limitations.append("emotion_annotations_partial")
     if partial_alignment:
         limitations.append("word_alignment_partial")
     if unavailable:
         limitations.append("evidence_unavailable")
     if report["pending"]:
         limitations.append("analysis_has_pending_items")
+    limitations = sorted(set(limitations))
     return {
         "status": "partial" if limitations else "ready",
         "findings": _mapped_findings(report["findings"], words, segments),
@@ -352,6 +491,13 @@ def _analysis(context: dict[str, Any]) -> dict[str, Any]:
         "call": call,
         "report": report,
         "limitations": limitations,
+        "assessment": "limited" if limitations else "completed",
+        "projection": {
+            "citeable_words": len(words), "alignment": call["alignment"]["status"],
+            "findings_complete": not limitations,
+            "factcheck": "available" if any(word["speaker"] == "operator" for word in words)
+            else "not_assessed_unknown_roles",
+        },
     }
 
 
@@ -369,11 +515,22 @@ def _summary(context: dict[str, Any]) -> dict[str, Any]:
         for segment in segments
     ]
     emotions = _emotion_context(context)
-    partial = emotions.get("status") != "ready" or bool(emotions.get("limitations"))
+    analysis = _prior(context, "analysis")
+    limitations = list(emotions.get("limitations", []))
+    if emotions.get("status") != "ready":
+        limitations.append("emotion_annotations_partial")
+    if not analysis or analysis.get("status") != "ready":
+        limitations.append("analysis_partial_or_unavailable")
+    limitations.extend(analysis.get("limitations", []))
     return {
-        "status": "partial" if partial else "ready",
+        "status": "partial" if limitations else "ready",
         "summary": summarize(dialogue, emotions=emotions),
-        "limitations": ["emotion_annotations_partial"] if partial else [],
+        "limitations": sorted(set(limitations)),
+        "analysisProjection": {
+            "assessment": analysis.get("assessment", "not_assessed"),
+            "findings": len(analysis.get("findings", [])),
+            "limitations": deepcopy(analysis.get("limitations", [])),
+        },
     }
 
 
@@ -433,7 +590,16 @@ def execute(stage: str, context: dict[str, Any]) -> dict[str, Any]:
         if stage == "emotions":
             from core.release_emotions import execute as execute_emotions
 
-            return execute_emotions(context)
+            result = execute_emotions(context)
+            for row in result.get("emotions", []):
+                if row.get("T") is None:
+                    # The strict B2 HTTP wire has no text_reason field. Do not
+                    # falsely distinguish model uncertainty from rejected output.
+                    row["text_reason"] = "text_evidence_unavailable_or_unclear"
+            measured = _emotion_context({"outputs": {"emotions": result}})
+            result["status"] = measured["status"]
+            result["limitations"] = measured["limitations"]
+            return result
         if stage == "analysis":
             return _analysis(context)
         if stage == "summary":

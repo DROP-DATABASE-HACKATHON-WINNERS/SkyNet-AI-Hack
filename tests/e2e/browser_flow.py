@@ -121,27 +121,28 @@ class UI:
         )
 
     @diagnostics.traced(
-        phase="session", step="unlock", action="click", expected_role="button-or-link"
+        phase="session", step="auto-bootstrap", action="navigate", expected_role="document"
     )
-    def unlock(self, code):
-        self.click(
-            self.button(r"ввести.*код|код доступа|открыть доступ|разблокировать|войти")
-        )
-        field = self.field(r"код|пароль|code|access", password=True)
-        self.fill(field, code)
+    def open_workspace(self):
+        # Observe the UI's own bootstrap from before navigation. Never POST on
+        # its behalf or seed a cookie/storage state to bypass the login step.
         with (
             diagnostics.operation(action="wait-response", expected_role="none"),
             self.page.expect_response(
                 lambda r: (
-                    urlsplit(r.url).path == "/api/calls/session"
+                    r.url == self.base + "/api/calls/workspace"
                     and r.request.method == "POST"
                 )
             ) as response,
         ):
-            self.perform("submit", "textbox", field.press, "Enter")
+            self.open()
         require(
             response.value.status == 200,
-            "UI access-code form must create a private session",
+            "UI must automatically bootstrap a local private session",
+        )
+        require(
+            response.value.json().get("unlocked") is True,
+            "Automatic workspace bootstrap must return unlocked access",
         )
 
     @diagnostics.traced(
@@ -160,7 +161,8 @@ class UI:
             "upload dialog",
         )
         self.fill(
-            self.control("textbox", "Стабильный ID оператора", scope=modal), operator_id
+            self.control("textbox", "ID оператора · необязательно", scope=modal),
+            operator_id,
         )
         self.fill(
             self.control("textbox", pattern(r"^Имя оператора(?: \(|$)"), scope=modal),
@@ -181,7 +183,8 @@ class UI:
         try:
             self.perform("select-file", "file-input", inputs.set_input_files, str(path))
             submit = self.enabled(
-                self.control("button", "Загрузить", scope=modal), "button"
+                self.control("button", "Сохранить и открыть запись", scope=modal),
+                "button",
             )
             require(not requests, "Selecting a file must not submit the upload")
             with (

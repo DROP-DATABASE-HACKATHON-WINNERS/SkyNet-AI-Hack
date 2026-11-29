@@ -36,6 +36,9 @@ export type CallRecord = {
   operatorId?: string | null
   operatorName?: string | null
   priorityScore?: number | null
+  processingStage?: string | null
+  processingMessage?: string | null
+  canDelete?: boolean
   analysis: AnalysisState
 }
 
@@ -50,18 +53,19 @@ export function timecode(seconds: number) {
   return `${minutes >= 60 ? `${Math.floor(minutes / 60)}:` : ''}${two(minutes % 60)}:${two(total % 60)}`
 }
 
-// This bounded helper never contacts a model or pretends to analyze a recording.
-// Real call chat and stage execution live in workspace-api.ts.
 export async function askAboutCall(call: CallRecord, question: string) {
-  if (!call.demo || call.analysis.status !== 'ready') return 'Локальные ответы доступны только для синтетического демо.'
+  if (call.analysis.status !== 'ready') {
+    if (call.transcript?.length) return 'Для реальной записи используйте серверное рабочее пространство.'
+    return 'Для ответа по этой записи нужна расшифровка. Сейчас можно попробовать чат на демонстрационном звонке.'
+  }
 
   const { summary, findings } = call.analysis.result
   if (/кратк|итог|суть|перескаж/i.test(question)) return summary
   if (/улучш|ответить|порекомендуй|совет/i.test(question)) {
-    return 'Попросите клиента уточнить, какие устройства теряют связь. Затем согласуйте время следующего контакта и повторите его перед завершением разговора.'
+    return findings.length ? findings.map(item => `${timecode(item.at)} · ${item.detail}`).join('\n\n') : 'Откройте расшифровку и выберите эпизод для разбора.'
   }
   if (/ошиб|наруш|замечан|проблем|момент/i.test(question)) {
     return findings.map(({ at, title, detail }) => `${timecode(at)} · ${title}. ${detail}`).join('\n\n')
   }
-  return 'В локальном демо доступны готовые ответы об итогах звонка, замечаниях и вариантах ответа оператора. Это не ответ AI-сервиса.'
+  return 'В демо доступны только готовые локальные ответы об итогах звонка, замечаниях и вариантах ответа оператора.'
 }
