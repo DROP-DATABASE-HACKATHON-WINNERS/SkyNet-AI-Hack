@@ -86,6 +86,25 @@ def configure_backend(monkeypatch):
     return backend
 
 
+def test_web_transcript_keeps_short_untimed_words_between_turns_of_same_speaker():
+    from pipelines.web_worker import localized_turns
+
+    utterances = [
+        ("channel_0", "operator", "Проверю", 0, 1000),
+        ("unknown", "unknown", "адрес", None, None),
+        ("channel_0", "operator", "Секунду.", 1200, 2000),
+        ("channel_1", "customer", "Спасибо.", 2100, 3000),
+    ]
+    result = localized_turns({"utterances": [
+        {"speaker_id": speaker, "role": role, "text": text, "start_ms": start, "end_ms": end,
+         "timing_status": "available" if start is not None else "unavailable", "sentences": []}
+        for speaker, role, text, start, end in utterances
+    ]}, 3)
+    assert [(turn["text"], turn["speaker"], turn["at"], turn["end"]) for turn in result] == [
+        ("Проверю адрес", "Оператор", 0, 1), ("Секунду.", "Оператор", 1.2, 2), ("Спасибо.", "Клиент", 2.1, 3),
+    ]
+
+
 def test_uploaded_audio_is_transcribed_and_scored_in_its_workspace(monkeypatch, tmp_path):
     from core import web_pipeline
     from core.block4.model import RouterModel

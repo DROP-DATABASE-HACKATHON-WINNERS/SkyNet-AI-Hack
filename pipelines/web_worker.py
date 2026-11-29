@@ -88,7 +88,17 @@ def localized_turns(result: dict, duration: float) -> list[dict]:
     if len(speakers) != 2 or set(roles.values()) != set(ROLE_NAMES):
         raise NeedsRoles("Не удалось надёжно различить оператора и клиента.")
     turns = []
-    for row in utterances:
+    for index, row in enumerate(utterances):
+        if row["speaker_id"] == "unknown" and row["start_ms"] is None and row["end_ms"] is None:
+            following = utterances[index + 1] if index + 1 < len(utterances) else None
+            if turns and following and following["speaker_id"] == turns[-1]["channel"] and following["start_ms"] is not None:
+                previous = turns[-1]
+                fragment = row["text"].strip()
+                gap = following["start_ms"] - previous["end"] * 1000
+                if 0 <= gap <= 1000 and len(fragment.split()) <= 3:
+                    previous["text"] = f"{previous['text']} {fragment}".strip()
+                    previous["words"] = None
+                    continue
         if row["speaker_id"] not in roles or row["start_ms"] is None or row["end_ms"] is None:
             raise NeedsRoles("В записи есть реплики, для которых не удалось установить говорящего или таймкод.")
         start, end = row["start_ms"] / 1000, min(row["end_ms"] / 1000, duration)
@@ -96,9 +106,9 @@ def localized_turns(result: dict, duration: float) -> list[dict]:
             continue
         turns.append({"at": start, "end": end, "speaker": ROLE_NAMES[roles[row["speaker_id"]]],
                       "text": row["text"].strip(), "channel": row["speaker_id"]})
-        turns[-1]["words"] = [dict(text=word["text"], start_ms=word["start_ms"], end_ms=word["end_ms"])
-                              for sentence in row["sentences"] for word in sentence["words"]
-                              if word["start_ms"] is not None and word["end_ms"] is not None]
+        words = [dict(text=word["text"], start_ms=word["start_ms"], end_ms=word["end_ms"])
+                 for sentence in row["sentences"] for word in sentence["words"]]
+        turns[-1]["words"] = words if row["timing_status"] == "available" else None
     return sorted((turn for turn in turns if turn["text"]), key=lambda turn: turn["at"])
 
 

@@ -91,7 +91,7 @@ db хранит данные, migrate однократно применяет SQ
 
 ```powershell
 # В текущей рабочей копии, если зависимости установлены в data/.
-$env:PYTHONPATH='data/web-emotion-deps;data/local-asr/deps;data/integration-deps'
+$env:PYTHONPATH='data/diarization-extras;data/diarization-deps;data/web-emotion-deps;data/local-asr/deps;data/integration-deps'
 python -m pipelines.web_worker
 ```
 
