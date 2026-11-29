@@ -135,7 +135,7 @@ def test_uploaded_audio_is_transcribed_and_scored_in_its_workspace(monkeypatch, 
                                "comment": "Обвинение клиента", "action": "Предложите помощь",
                                "policy_question": "Можно ли обвинять клиента?"},
                               {"id": "unchecked", "category": "recommendation", "spans": [[0, 0]],
-                               "comment": "Предложить иной канал связи", "action": "Уточнить доступный канал"}]}
+                               "comment": "Предложить иной канал связи", "action": "Уточнить доступный канал", "policy_question": ""}]}
         if role == "factchecker":
             return {"items": []}
         return {"decisions": [{"ids": ["logic"], "status": "accept", "reason": "Противоречит регламенту"}], "requests": []}

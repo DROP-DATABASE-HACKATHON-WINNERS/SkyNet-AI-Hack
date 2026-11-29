@@ -10,6 +10,7 @@ import httpx
 
 from core.block3 import analyze
 from core.block3.transport import Config, HTTPAdapters
+from core.block3.validation import parse_call, parse_worker_items
 from core.block4.app import create_app as policy_app
 from core.block5.api import create_app as fact_app
 from core.block6 import summarize
@@ -135,7 +136,27 @@ async def analyze_recording(turns: list[dict], snapshot_dir: Path, snapshot_id: 
 
         async def ask(role: str, payload: dict) -> dict:
             reply = await adapters.ask(role, payload)
-            return complete_review_decisions(reply, payload["items"]) if role == "reviewer" else reply
+            if role == "reviewer":
+                return complete_review_decisions(reply, payload["items"])
+            if not isinstance(reply.get("items"), list):
+                return reply
+            call = parse_call(payload["call"])
+            seen = set(payload["existing_ids"])
+            items = []
+            for proposed in reply["items"]:
+                if isinstance(proposed, dict):
+                    proposed = {key: value for key, value in proposed.items()
+                                if not (key in {"policy_question", "claim"} and isinstance(value, str) and not value.strip())}
+                try:
+                    checked = parse_worker_items(role, {"items": [proposed]}, call, seen)[0]
+                except ValueError:
+                    warning = "Часть предложенных замечаний не прошла проверку формата."
+                    if warning not in warnings:
+                        warnings.append(warning)
+                    continue
+                items.append(checked.raw)
+                seen.add(checked.item_id)
+            return {**reply, "items": items}
 
         pinned = (await policy.get("/policy/current")).raise_for_status().json()
         try:
