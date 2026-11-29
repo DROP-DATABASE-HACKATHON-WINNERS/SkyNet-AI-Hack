@@ -1,6 +1,9 @@
 """Create a local redacted copy of caller text for cloud models."""
 
+import json
 import re
+from bisect import bisect_left, bisect_right
+from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Any
 
@@ -61,7 +64,45 @@ def mask_payload(value: Any) -> Any:
         return [mask_payload(item) for item in value]
     if isinstance(value, dict):
         return {
-            key: mask_payload(item) if key not in {"id", "ids", "replyGroup", "kind", "severity", "speaker"} else item
+            key: _mask_aligned_words(item) if key == "words" and isinstance(item, list)
+            and all(isinstance(word, dict) and isinstance(word.get("text"), str) for word in item)
+            else mask_payload(item) if key not in {"id", "ids", "replyGroup", "kind", "severity", "speaker"} else item
             for key, item in value.items()
         }
     return value
+
+
+def _mask_aligned_words(words: list[dict]) -> list[dict]:
+    texts = [word["text"] for word in words]
+    offsets, ends = [], []
+    position = 0
+    for text in texts:
+        offsets.append(position)
+        ends.append(position + len(text))
+        position += len(text) + 1
+    source = " ".join(texts)
+    masked = mask_text(source)
+    affected = set()
+    if masked != source:
+        for tag, start, end, _, _ in SequenceMatcher(None, source, masked).get_opcodes():
+            if tag != "equal" and end > start:
+                affected.update(range(bisect_right(ends, start), bisect_left(offsets, end)))
+    return [{**word, "text": "[СКРЫТО]"} if index in affected else word for index, word in enumerate(words)]
+
+
+def mask_cloud_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    safe = []
+    for message in messages:
+        if message["role"] == "system":
+            safe.append(message)
+            continue
+        content = message["content"]
+        try:
+            parsed = json.loads(content)
+        except (ValueError, RecursionError):
+            masked = mask_text(content)
+        else:
+            payload = mask_payload(parsed)
+            masked = content if payload == parsed else json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        safe.append({**message, "content": masked})
+    return safe

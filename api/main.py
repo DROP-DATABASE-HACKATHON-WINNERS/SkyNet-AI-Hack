@@ -5,15 +5,15 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
 from api.recordings import router as recordings_router
-from api.recordings import require_access
 from api.review import router as review_router
+from api.workspace import router as workspace_router
 from core.engine import run_pipeline
 from core.schemas import TaskInput, TaskOutput
 
@@ -23,11 +23,6 @@ STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if os.getenv("SKYNET_WORKSPACE_ENABLED") == "1":
-        from api.workspace import initialize_workspace
-
-        await asyncio.to_thread(initialize_workspace)
-
     artifact_key = os.getenv("S3_ARTIFACT_KEY", "").strip()
     artifact_path = Path(os.getenv("S3_ARTIFACT_PATH", "").strip() or "artifacts/model")
     if artifact_key and not artifact_path.is_file():
@@ -89,14 +84,9 @@ class SPAFiles(StaticFiles):
 def create_app(static_dir: Path = STATIC_DIR) -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.state.bot_task = None
+    app.include_router(workspace_router)
     app.include_router(recordings_router)
     app.include_router(review_router)
-    if os.getenv("SKYNET_WORKSPACE_ENABLED") == "1":
-        from api.workspace import create_app as create_workspace
-
-        workspace = create_workspace(static_dir=None, api_prefix="/api/workspace")
-        app.include_router(workspace.router, dependencies=[Depends(require_access)])
-
     @app.get("/health")
     async def health() -> dict[str, str | bool]:
         task = app.state.bot_task

@@ -64,7 +64,9 @@ class RouterModel:
                     "allow_fallbacks": False,
                 },
                 "reasoning": {"effort": "low"},
-                "max_tokens": 4096,
+                "max_tokens": 1800,
+                "stream": False,
+                "temperature": 0,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {
@@ -79,20 +81,29 @@ class RouterModel:
                     },
                 ],
             }
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                timeout=httpx.Timeout(60.0, connect=10.0),
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                response = await client.post(
-                    "https://routerai.ru/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {self._key}"},
-                    json=request,
+            if self._transport is None:
+                from core.glm_budget import complete
+
+                envelope = await complete(
+                    request["messages"], json_mode=True, max_tokens=1800,
                 )
-            if response.status_code != 200:
-                raise ProviderFailure("Model request failed")
-            envelope = json_object(response.content)
+            else:
+                if not isinstance(self._transport, httpx.MockTransport):
+                    raise ProviderFailure("Only offline MockTransport injection is allowed")
+                async with httpx.AsyncClient(
+                    transport=self._transport,
+                    timeout=httpx.Timeout(60.0, connect=10.0),
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client:
+                    response = await client.post(
+                        "https://routerai.ru/api/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {self._key}"},
+                        json=request,
+                    )
+                if response.status_code != 200:
+                    raise ProviderFailure("Model request failed")
+                envelope = json_object(response.content)
             choices = envelope.get("choices")
             if not isinstance(choices, list) or len(choices) != 1:
                 raise InvalidData("Invalid completion")
@@ -111,6 +122,6 @@ class RouterModel:
             result = json_object(message["content"])
             valid_json_tree(result)
             return result
-        except Exception:
+        except Exception:  # noqa: BLE001 - sanitize arbitrary provider exceptions
             # Transport exceptions can contain headers, paths and request bodies.
             raise ProviderFailure("Model request failed") from None

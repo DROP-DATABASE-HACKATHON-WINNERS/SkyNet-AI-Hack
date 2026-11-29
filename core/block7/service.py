@@ -39,7 +39,7 @@ def _object(value: Any, keys: set[str] | None = None) -> dict[str, Any]:
 
 def _array(value: Any) -> list[Any]:
     if not isinstance(value, list):
-        raise ValueError("Invalid array")
+        raise ValueError("Invalid array")  # noqa: TRY004 - public input contract is ValueError
     return value
 
 
@@ -269,6 +269,6 @@ def generate(payload: Any, *, ask: Ask | None = None) -> dict[str, Any]:
             "pattern": pattern,
             "dialogue": dialogue,
         }
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - no provider text, even in exception context/logs
         pass
     raise RuntimeError(UNAVAILABLE)

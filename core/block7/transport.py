@@ -1,17 +1,11 @@
-"""Bounded, single-attempt RouterAI adapter. No logging or configurable endpoint."""
+"""Single-attempt B7 adapter through the shared production GLM budget."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
-import os
 from typing import Any
-from urllib.request import (
-    HTTPRedirectHandler,
-    ProxyHandler,
-    Request,
-    build_opener,
-)
 
 ENDPOINT = "https://routerai.ru/api/v1/chat/completions"
 MODEL = "z-ai/glm-5.3-flash"
@@ -47,70 +41,37 @@ def strict_json(value: str) -> Any:
     )
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(
-        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
-    ) -> None:
-        return None
-
-
 def ask_routerai(system: str, data: dict[str, Any]) -> dict[str, Any]:
-    """Read the key at call time; never include underlying errors in the exception."""
+    """Never bypass the budget, retry, or leak underlying provider exceptions."""
     try:
-        key = os.environ.get("ROUTERAI_API_KEY", "").strip()
-        if not key:
-            raise ValueError("Missing key")
-        body = json.dumps(
-            {
-                "model": MODEL,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            data, ensure_ascii=False, allow_nan=False
-                        ),
-                    },
-                ],
-                "response_format": {"type": "json_object"},
-            },
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode("utf-8")
-        request = Request(
-            ENDPOINT,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        # Disable environment proxies as well as redirects; never retry a request.
-        opener = build_opener(ProxyHandler({}), _NoRedirect())
-        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-            if response.status != 200:
-                raise ValueError("Provider status")
-            raw = response.read(MAX_RESPONSE_BYTES + 1)
-        if len(raw) > MAX_RESPONSE_BYTES:
-            raise ValueError("Provider size")
-        envelope = strict_json(raw.decode("utf-8"))
-        if not isinstance(envelope, dict):
-            raise ValueError("Provider envelope")
-        choices = envelope.get("choices")
+        from core.glm_budget import complete
+
+        envelope = asyncio.run(complete(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(
+                    data, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                )},
+            ],
+            json_mode=True,
+            max_tokens=1800,
+        ))
+        choices = envelope["choices"]
         if not isinstance(choices, list) or len(choices) != 1:
             raise ValueError("Provider choices")
         choice = choices[0]
-        if not isinstance(choice, dict) or choice.get("finish_reason") != "stop":
+        if choice.get("finish_reason") != "stop":
             raise ValueError("Incomplete generation")
-        message = choice.get("message")
-        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+        message = choice["message"]
+        if message.get("tool_calls") or message.get("function_call") or message.get("refusal"):
             raise ValueError("Provider message")
-        result = strict_json(message["content"])
+        content = message["content"]
+        if not isinstance(content, str) or len(content.encode("utf-8")) > MAX_RESPONSE_BYTES:
+            raise ValueError("Provider size or content")
+        result = strict_json(content)
         if not isinstance(result, dict):
-            raise ValueError("Provider result")
+            raise TypeError("Provider result")
         return result
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - no provider text, even in exception context/logs
         pass
-    # Raise outside the handler, so even __context__ cannot leak provider content.
     raise RuntimeError(UNAVAILABLE)

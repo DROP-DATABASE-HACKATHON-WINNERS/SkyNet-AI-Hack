@@ -42,13 +42,6 @@ export type CallRecord = {
   analysis: AnalysisState
 }
 
-export type AiSettings = {
-  model: string
-  apiKey: string
-}
-
-export const initialSettings: AiSettings = { model: 'z-ai/glm-5.3-flash', apiKey: '' }
-
 export const callDate = new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
 })
@@ -62,7 +55,7 @@ export function timecode(seconds: number) {
 
 export async function askAboutCall(call: CallRecord, question: string) {
   if (call.analysis.status !== 'ready') {
-    if (call.transcript?.length) return 'Подключите LLM в технических настройках, чтобы задать вопрос по записи.'
+    if (call.transcript?.length) return 'Для реальной записи используйте серверное рабочее пространство.'
     return 'Для ответа по этой записи нужна расшифровка. Сейчас можно попробовать чат на демонстрационном звонке.'
   }
 
@@ -74,5 +67,5 @@ export async function askAboutCall(call: CallRecord, question: string) {
   if (/ошиб|наруш|замечан|проблем|момент/i.test(question)) {
     return findings.map(({ at, title, detail }) => `${timecode(at)} · ${title}. ${detail}`).join('\n\n')
   }
-  return 'В демо доступны ответы об итогах звонка, замечаниях и вариантах ответа оператора. Для других вопросов понадобится подключение модели.'
+  return 'В демо доступны только готовые локальные ответы об итогах звонка, замечаниях и вариантах ответа оператора.'
 }

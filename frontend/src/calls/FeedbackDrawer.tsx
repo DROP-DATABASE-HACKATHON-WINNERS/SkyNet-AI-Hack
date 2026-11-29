@@ -1,176 +1,76 @@
-import { FileText, Mail, RefreshCw, Save, Sparkles } from 'lucide-react'
+import { FileText, Mail, Save } from 'lucide-react'
 import { useState } from 'react'
-import { Badge, Button, Drawer, Input, Modal, Select, Textarea } from '../components/ui'
+import type { ReactNode } from 'react'
+import { Badge, Button, Drawer, Textarea } from '../components/ui'
 import { timecode } from './call-data'
-import type { CallRecord, Utterance } from './call-data'
-import { feedbackReportUrl } from './review-api'
-import type { Draft, MailSettings, Review, ReviewWorkspace } from './review-api'
+import type { Workspace, WorkspaceResult } from './workspace-api'
+import { findingSegments } from './workspace-api'
 
-function replyGroup(transcript: Utterance[], indices: number[]) {
-  const operator = indices.find(index => transcript[index]?.speaker === 'Оператор')
-  if (operator !== undefined) return `${operator}:0`
-  const last = indices[indices.length - 1]
-  const next = transcript.findIndex((turn, index) => index > last && turn.speaker === 'Оператор')
-  return next >= 0 ? `${next}:0` : `${last}:1`
-}
-
-export function feedbackErrors(call: CallRecord, review: Review) {
-  const transcript = call.analysis.status === 'ready' ? call.analysis.result.transcript : call.transcript ?? []
-  const errors = review.findings.filter(item => item.kind === 'error').map(item => ({
-    id: item.id, at: item.at, title: item.title, detail: item.detail, manual: false,
-    original: transcript[item.phrase]?.text, example: item.suggestedReply,
-    correction: review.corrections?.[item.id], group: replyGroup(transcript, [item.phrase]),
-  }))
-  for (const mark of review.marks) {
-    const parts = mark.ranges.filter(part => {
-      const text = transcript[part.phrase]?.text
-      return text && Array.from(text).slice(part.start, part.end).join('') === part.text
-    }).sort((a, b) => a.phrase - b.phrase || a.start - b.start)
-    if (!parts.length) continue
-    errors.push({
-      id: mark.id, at: transcript[parts[0].phrase].at, title: 'Ошибка отмечена вручную', detail: '',
-      manual: true, original: parts.map(part => part.text).join(' '), example: undefined,
-      correction: review.corrections?.[mark.id], group: replyGroup(transcript, parts.map(part => part.phrase)),
-    })
-  }
-  return errors.sort((a, b) => a.at - b.at)
-}
-
+type Decision = Workspace['decisions'][number]
+const labels = { accept: 'Подтверждено', edit: 'Исправлено', reject: 'Снято' }
 type FeedbackProps = {
-  open: boolean; call: CallRecord; workspace: ReviewWorkspace; draft: Draft; mail: MailSettings; busy: boolean
-  onClose: () => void; onMailSettings: () => void; onChange: (draft: Draft) => void; onJump: (at: number) => void
-  onSave: () => void; onSend: (includeAudio: boolean) => void; onCorrections: () => void; onGenerate: () => void
+  open: boolean; result: WorkspaceResult; decisions: Decision[]; disabled: boolean; local?: boolean; notice?: ReactNode
+  onClose: () => void; onJump: (at: number) => void
+  onDecide: (findingId: string, decision: Decision['decision'], text?: string) => void
 }
 
-export function FeedbackDrawer({ open, call, workspace, draft, mail, busy, onClose, onMailSettings, onChange, onJump, onSave, onSend, onCorrections, onGenerate }: FeedbackProps) {
-  const [confirm, setConfirm] = useState(false)
-  const [includeAudio, setIncludeAudio] = useState(true)
-  const { review } = workspace
-  const errors = feedbackErrors(call, { ...review, corrections: draft.corrections })
-  const replies = new Map<string, string>()
-  for (const item of errors) {
-    const reply = item.correction ?? item.example
-    if (reply?.trim() && !replies.has(item.group)) replies.set(item.group, reply)
-  }
-  const allCorrected = errors.every(item => replies.has(item.group))
-  const hasTranscript = Boolean(call.transcript?.length || call.demo)
-  const operator = workspace.operators.find(item => item.id === draft.operatorId)
-  const recipient = call.demo ? draft.demoRecipient : operator?.email
-  const correctionsDirty = Object.keys(draft.corrections).some(id => draft.corrections[id] !== review.corrections[id])
-  const dirty = correctionsDirty || (['operatorId', 'demoRecipient', 'summary', 'subject', 'mailNote'] as const)
-    .some(key => draft[key] !== review[key])
-  const hasMail = Boolean(mail.provider && mail.sender.trim() && mail.password)
-  const canSend = workspace.mailConfigured && (!workspace.requiresMailProfile || hasMail) && recipient
-    && draft.subject.trim() && hasTranscript && allCorrected && !dirty && !['sending', 'sent', 'unknown'].includes(review.delivery ?? '')
-
-  return <>
-    <Drawer open={open} onClose={onClose} title="Написать письмо" wide>
-      <div className="grid gap-6">
-        <section className="grid gap-2" aria-labelledby="feedback-errors-title">
-          <h3 className="font-semibold" id="feedback-errors-title">Ошибки ({errors.length})</h3>
-          {errors.length ? <ol className="grid gap-2">
-            {errors.map(item => <li className="rounded-xl border border-line p-3" key={item.id}>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" className="time-chip" aria-label={`Прослушать с ${timecode(item.at)}`} onClick={() => onJump(item.at)}>{timecode(item.at)}</button>
-                <strong className="text-sm">{item.title}</strong>
-              </div>
-              {(item.manual ? item.original : item.detail) && <p className="mt-2 break-words text-sm text-muted">{item.manual ? item.original : item.detail}</p>}
-            </li>)}
-          </ol> : <p className="text-sm text-muted">Активных ошибок пока нет.</p>}
-        </section>
-        {errors.length > 0 && <section className="grid gap-2" aria-labelledby="feedback-corrections-title">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold" id="feedback-corrections-title">Исправления</h3>
-            <Button variant="outline" size="sm" disabled={busy || !workspace.aiConfigured || !hasTranscript} onClick={onCorrections}>
-              <RefreshCw className="size-4" aria-hidden="true" /> Обновить исправления
-            </Button>
-          </div>
-          {!workspace.aiConfigured && <p className="text-sm text-muted">Подключите LLM в технических настройках, чтобы получить варианты исправления.</p>}
-          <ol className="grid gap-2">
-            {errors.map(item => <li className="grid gap-2 rounded-xl border border-line p-3 text-sm" key={item.id}>
-              <p className="font-semibold">{timecode(item.at)} · {item.title}</p>
-              <div className="feedback-comparison">
-                <div className="feedback-original"><Badge variant="error">Как было</Badge><p>{item.original ?? 'Реплика пока недоступна.'}</p></div>
-                <div className="feedback-replacement">
-                  <label className="grid w-full gap-2">
-                    <span className="font-semibold">Как исправить</span>
-                    <Textarea rows={3} maxLength={1500} disabled={busy} value={replies.get(item.group) ?? item.correction ?? ''}
-                      placeholder={busy ? 'Готовим вариант…' : 'Введите исправленную реплику'}
-                      onChange={event => {
-                        const value = event.currentTarget.value
-                        const corrections = { ...draft.corrections }
-                        for (const related of errors) {
-                          if (related.group === item.group) corrections[related.id] = value
-                        }
-                        onChange({ ...draft, corrections })
-                      }} />
-                  </label>
-                </div>
-              </div>
-            </li>)}
-          </ol>
-        </section>}
-        <section className="grid gap-3 border-t border-line pt-4" aria-labelledby="feedback-letter-title">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold" id="feedback-letter-title">Черновик письма</h3>
-            <Button variant="outline" size="sm" disabled={busy || !workspace.aiConfigured || !hasTranscript} onClick={onGenerate}>
-              <Sparkles className="size-4" aria-hidden="true" /> Сгенерировать письмо
-            </Button>
-          </div>
-          {call.demo ? (
-            <label className="grid gap-2 text-sm font-semibold">Email для тестового письма
-              <Input type="email" maxLength={254} placeholder="Ваш email" value={draft.demoRecipient ?? ''} disabled={busy}
-                onChange={event => onChange({ ...draft, demoRecipient: event.currentTarget.value.trim() || null })} />
-            </label>
-          ) : (
-            <label className="grid gap-2 text-sm font-semibold">Оператор
-              <Select value={draft.operatorId ?? ''} disabled={busy} onChange={event => onChange({ ...draft, operatorId: event.currentTarget.value || null })}>
-                <option value="">Не назначен</option>{workspace.operators.map(item => <option key={item.id} value={item.id}>{item.email ? `${item.name} · ${item.email}` : item.name}</option>)}
-              </Select>
-            </label>
-          )}
-          <label className="grid gap-2 text-sm font-semibold">Тема письма
-            <Input maxLength={180} value={draft.subject.replaceAll('*', '')} disabled={busy} onChange={event => onChange({ ...draft, subject: event.currentTarget.value.replaceAll('*', '') })} />
-          </label>
-          <label className="grid gap-2 text-sm font-semibold">Короткое сообщение
-            <Textarea rows={2} maxLength={500} value={draft.mailNote.replaceAll('*', '')} disabled={busy}
-              onChange={event => onChange({ ...draft, mailNote: event.currentTarget.value.replaceAll('*', '') })} />
-          </label>
-          <p className="text-sm text-muted">Подпись добавится при отправке. Разбор будет во вложении PDF.</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={event => {
-              event.currentTarget.closest('dialog')?.close()
-              onMailSettings()
-            }}><Mail className="size-4" aria-hidden="true" /> Настройки почты</Button>
-            {!workspace.mailConfigured && <p className="text-sm text-muted">Почтовый сервис не подключён. Черновик можно сохранить.</p>}
-            {workspace.mailConfigured && workspace.requiresMailProfile && !hasMail && <p className="text-sm text-muted">Подключите свой ящик для отправки.</p>}
-          </div>
-          {review.delivery === 'sent' && <p className="text-sm text-success" role="status">Письмо отправлено.</p>}
-          {review.delivery === 'unknown' && <p className="text-sm text-error" role="status">Статус доставки неизвестен. Проверьте исходящие письма перед повторной отправкой.</p>}
-          {review.delivery === 'failed' && <p className="text-sm text-error" role="status">Почтовый сервис отклонил письмо.</p>}
-          {!hasTranscript && <p className="text-sm text-muted">Для PDF нужна расшифровка звонка.</p>}
-          {!allCorrected && <p className="text-sm text-muted">Заполните исправления для всех ошибок перед отправкой.</p>}
-          {operator && !operator.email && <p className="text-sm text-muted">Для отправки добавьте email оператора в справочнике.</p>}
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" disabled={busy || !dirty} onClick={onSave}><Save className="size-4" aria-hidden="true" /> Сохранить черновик</Button>
-            <Button variant="outline" disabled={busy || correctionsDirty || !hasTranscript || !allCorrected}
-              onClick={() => window.open(feedbackReportUrl(call.id), '_blank', 'noopener')}>
-              <FileText className="size-4" aria-hidden="true" /> Посмотреть PDF
-            </Button>
-            <Button disabled={busy || !canSend} onClick={() => setConfirm(true)}><Mail className="size-4" aria-hidden="true" /> {call.demo ? 'Отправить тестовое письмо' : 'Отправить письмо'}</Button>
-          </div>
-        </section>
+function FeedbackItem({ finding, result, decision, disabled, local, onJump, onDecide }: {
+  finding: WorkspaceResult['findings'][number]; result: WorkspaceResult; decision?: Decision
+  disabled: boolean; local: boolean; onJump: FeedbackProps['onJump']; onDecide: FeedbackProps['onDecide']
+}) {
+  const [text, setText] = useState(decision?.decision === 'edit' ? decision.text ?? '' : finding.recommendation)
+  const originals = findingSegments(result, finding)
+  return <li className="grid gap-3 rounded-xl border border-line p-3 text-sm">
+    <div className="flex flex-wrap items-center gap-2"><strong>{finding.text}</strong>
+      {decision && <Badge variant={decision.decision === 'reject' ? 'neutral' : 'success'}>{labels[decision.decision]}</Badge>}
+    </div>
+    <div className="feedback-comparison">
+      <div className="feedback-original"><Badge variant="error">Как было · исходные реплики</Badge>
+        {originals.length ? originals.map(segment => <div key={segment.id} className="grid gap-1">
+          {segment.startMs != null && Number.isFinite(segment.startMs) && segment.startMs >= 0 && <button type="button" className="time-chip" onClick={() => onJump(segment.startMs! / 1000)}>{timecode(segment.startMs / 1000)}</button>}
+          <p>{segment.text}</p>
+        </div>) : <p>Основания не переданы сервером. Цитата не подставлена автоматически.</p>}
       </div>
-    </Drawer>
-    <Modal open={open && confirm} onClose={() => setConfirm(false)} title="Отправить обратную связь?">
-      <p className="mb-4 break-words text-sm">Получатель {operator ? `${operator.name} (${recipient})` : recipient}.</p>
-      {hasMail && <p className="mb-4 break-words text-sm">Отправитель {mail.sender}{mail.signature.trim() && '. Подпись будет добавлена к письму.'}</p>}
-      <p className="mb-2 text-sm">Вложение PDF с разбором звонка.</p>
-      <label className="mb-4 flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={includeAudio} onChange={event => setIncludeAudio(event.currentTarget.checked)} />
-        Прикрепить аудио исходной записи (MP3)
-      </label>
-      <Button disabled={!canSend} onClick={() => { setConfirm(false); onSend(includeAudio) }}>Подтвердить отправку</Button>
-    </Modal>
-  </>
+      <div className="feedback-replacement"><label className="grid w-full gap-2">
+        <span className="font-semibold">Как исправить · рекомендация руководителя</span>
+        <Textarea rows={4} maxLength={4000} disabled={disabled} value={text} onChange={event => setText(event.currentTarget.value)} />
+      </label></div>
+    </div>
+    <p className="text-muted">Исходная рекомендация: {finding.recommendation || 'Не передана.'}</p>
+    {decision?.text && <p>Сохранённое исправление: {decision.text}</p>}
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" disabled={disabled} onClick={() => onDecide(finding.id, 'accept')}>Подтвердить исходную</Button>
+      <Button size="sm" variant="outline" disabled={disabled || !text.trim()} onClick={() => onDecide(finding.id, 'edit', text.trim())}><Save className="size-4" aria-hidden="true" />{local ? 'Сохранить в демо' : 'Сохранить на сервере'}</Button>
+      <Button size="sm" variant="outline" disabled={disabled} onClick={() => onDecide(finding.id, 'reject')}>Снять</Button>
+    </div>
+  </li>
+}
+
+// Main's comparison drawer, adapted to the durable workspace decision contract.
+// No legacy mail/PDF endpoints or browser credentials are available here.
+export function FeedbackDrawer({ open, result, decisions, disabled, local = false, notice, onClose, onJump, onDecide }: FeedbackProps) {
+  return <Drawer open={open} onClose={onClose} title="Обратная связь по звонку" wide>
+    <div className="grid gap-6">
+      <p className="text-sm text-muted">{local ? 'Демо: изменения только в памяти вкладки, до перезагрузки.' : `Версия результата ${result.version}. Решения сохраняются в серверной истории этого звонка.`} Исправляется рекомендация, не исходный разговор.</p>
+      {notice}
+      <section className="grid gap-3" aria-labelledby="feedback-errors-title">
+        <h3 className="font-semibold" id="feedback-errors-title">Замечания и исправления ({result.findings.length})</h3>
+        <ol className="grid gap-3">{result.findings.map(finding => {
+          const decision = decisions.filter(item => item.resultVersion === result.version && item.findingId === finding.id).at(-1)
+          return <FeedbackItem key={`${result.version}:${finding.id}:${decision?.decision}:${decision?.text}`} finding={finding} result={result} decision={decision}
+            disabled={disabled} local={local} onJump={onJump} onDecide={onDecide} />
+        })}</ol>
+        {!result.findings.length && <p className="text-sm text-muted">Замечаний в доступном результате нет. Это не подтверждает полноту проверки.</p>}
+      </section>
+      <section className="grid gap-3 border-t border-line pt-4">
+        <h3 className="font-semibold">Обратная связь по подтверждённым решениям</h3>
+        <p className="whitespace-pre-wrap text-sm">{result.feedback || 'Подтверждённых пунктов пока нет. Пустой текст не означает отсутствие ошибок.'}</p>
+        <p className="text-sm text-muted">Это не готовый учебный диалог Б7 и не отправленное письмо. PDF и внешняя доставка не поддерживаются локальным API.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled><FileText className="size-4" aria-hidden="true" />PDF недоступен</Button>
+          <Button disabled><Mail className="size-4" aria-hidden="true" />Отправка недоступна</Button>
+        </div>
+      </section>
+    </div>
+  </Drawer>
 }

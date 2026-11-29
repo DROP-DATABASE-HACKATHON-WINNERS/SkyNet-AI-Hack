@@ -130,7 +130,7 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
       </div>
       {transcript.length > 0 ? (
         <>
-          {published?.length ? <p className="text-sm text-muted">Автоматическая расшифровка. Персональные данные в тексте скрыты.</p> : null}
+          {published?.length ? <p className="text-sm text-muted">Автоматическая расшифровка. Наличие персональных данных зависит от обработки на сервере.</p> : null}
           {isEditing ? <div className="annotation-guide text-sm">
             <p><strong>Добавить ошибку.</strong> Выделите нейтральный текст мышью и нажмите «Отметить как ошибку» под репликой.</p>
             <p><strong>Убрать красную отметку.</strong> Нажмите «Снять ошибку» рядом с замечанием.</p>
@@ -212,14 +212,15 @@ function Transcript({ analysis, published, operatorName, position, onJump, annot
 
 export type CallPlayback = { jump: (at: number) => void }
 
-export function CallDetail({ call, onChat, onDelete, playback, managerPanel, annotations }: {
-  call: CallRecord; onChat: () => void; onDelete?: () => void; playback?: Ref<CallPlayback>; managerPanel?: ReactNode; annotations?: AnnotationControls
+export function CallDetail({ call, onChat, onDelete, playback, managerPanel, annotations, showTranscript = true }: {
+  call: CallRecord; onChat: () => void; onDelete?: () => void; playback?: Ref<CallPlayback>; managerPanel?: ReactNode; annotations?: AnnotationControls; showTranscript?: boolean
 }) {
   const audio = useRef<HTMLAudioElement>(null)
   const [position, setPosition] = useState(0)
   const [error, setError] = useState('')
 
   function jump(seconds: number) {
+    if (!Number.isFinite(seconds) || seconds < 0) return
     const element = audio.current
     if (!element) return
     element.currentTime = Number.isFinite(element.duration) ? Math.min(element.duration, seconds) : seconds
@@ -245,9 +246,9 @@ export function CallDetail({ call, onChat, onDelete, playback, managerPanel, ann
           <Button variant="outline" className="chat-trigger" onClick={onChat} aria-haspopup="dialog" aria-label="Чат по звонку">
             <MessageSquare className="size-4 text-brand-ink" aria-hidden="true" /> Чат
           </Button>
-          {onDelete && <Button variant="outline" onClick={onDelete} aria-haspopup="dialog" aria-label="Удалить запись">
+          <Button variant="outline" onClick={onDelete} disabled={!onDelete} title={!onDelete ? 'Удаление не поддерживается локальным API' : undefined} aria-label="Удалить запись">
             <Trash2 className="size-4 text-error" aria-hidden="true" /> Удалить
-          </Button>}
+          </Button>
         </div>
       </div>
       <CallPlayer call={call} audio={audio} position={position} onPosition={setPosition} error={error} onError={setError} />
@@ -255,8 +256,8 @@ export function CallDetail({ call, onChat, onDelete, playback, managerPanel, ann
         <p className="text-sm text-muted" role="status">{call.processingMessage || (call.processingStage === 'queued'
           ? 'Звонок в очереди локального агента.' : call.processingStage === 'transcribing' ? 'Готовим расшифровку…' : 'Анализируем разговор…')}</p>}
       {managerPanel || <IssueSummary analysis={call.analysis} onJump={jump} />}
-      <Transcript analysis={call.analysis} published={call.transcript} operatorName={call.operatorName} position={position}
-        onJump={jump} annotations={annotations} onChat={onChat} />
+      {showTranscript && <Transcript analysis={call.analysis} published={call.transcript} operatorName={call.operatorName} position={position}
+        onJump={jump} annotations={annotations} onChat={onChat} />}
     </article>
   )
 }

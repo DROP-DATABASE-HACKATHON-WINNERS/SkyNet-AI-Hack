@@ -195,6 +195,9 @@ def process(backend, key: str, recording_id: str, workspace: str | None, snapsho
         return "unchanged"
     if current in {"transcribing", "analyzing"} and time() - state["updated"] < 7200:
         return "unchanged"
+    details = backend.client.head_object(Bucket=backend.bucket, Key=key)
+    if details["Metadata"].get("auto-process") == "1":
+        return "unchanged"  # The PostgreSQL workspace worker owns these uploads.
     stage = "transcription"
     audio_warning = ""
     try:
@@ -204,7 +207,6 @@ def process(backend, key: str, recording_id: str, workspace: str | None, snapsho
             return "unchanged"
         raise
     try:
-        details = backend.client.head_object(Bucket=backend.bucket, Key=key)
         duration = float(details["Metadata"]["duration"])
         saved = recording_transcript(backend, recording_id, duration, manager=True, workspace=workspace)
         if saved:

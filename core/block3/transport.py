@@ -3,7 +3,6 @@
 import json
 import math
 import os
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from ipaddress import ip_address
@@ -14,6 +13,10 @@ from uuid import uuid4
 import httpx
 
 from .prompts import system_prompt
+
+LLM_URL = "https://routerai.ru/api/v1/chat/completions"
+LLM_MODEL = "z-ai/glm-5.3-flash"
+MAX_OUTPUT_TOKENS = 1800
 
 
 class TransportError(ValueError):
@@ -94,8 +97,8 @@ class Config:
     def __post_init__(self) -> None:
         for name in ("gpt_url", "policy_url", "fact_url"):
             _endpoint(getattr(self, name), f"BLOCK3_{name.upper()}")
-        if not re.fullmatch(r"(?:openai/)?gpt-[a-z0-9][a-z0-9._-]*", self.gpt_model, re.IGNORECASE):
-            raise ValueError("BLOCK3_GPT_MODEL must be a GPT model name (gpt-...)")
+        if self.gpt_url != LLM_URL or self.gpt_model != LLM_MODEL:
+            raise ValueError("Block 3 requires the fixed RouterAI GLM endpoint and model")
         if not self.gpt_key or any(not 33 <= ord(c) <= 126 for c in self.gpt_key):
             raise ValueError("Invalid BLOCK3_GPT_KEY")
         if (
@@ -122,9 +125,9 @@ class Config:
                 "BLOCK3_TIMEOUT_SECONDS must be positive and finite"
             ) from None
         return cls(
-            gpt_url=required("BLOCK3_GPT_URL"),
-            gpt_model=required("BLOCK3_GPT_MODEL"),
-            gpt_key=required("BLOCK3_GPT_KEY"),
+            gpt_url=values.get("BLOCK3_GPT_URL", LLM_URL),
+            gpt_model=values.get("BLOCK3_GPT_MODEL", LLM_MODEL),
+            gpt_key=required("ROUTERAI_API_KEY"),
             policy_url=required("BLOCK3_POLICY_URL"),
             fact_url=required("BLOCK3_FACT_URL"),
             timeout_seconds=timeout,
@@ -135,11 +138,10 @@ class HTTPAdapters:
     """Async ask/policy/fact callables; injectable HTTPX transport for offline QA."""
 
     def __init__(
-        self, config: Config, *, transport: httpx.AsyncBaseTransport | None = None, catalogue=None
+        self, config: Config, *, transport: httpx.AsyncBaseTransport | None = None
     ) -> None:
         self.config = config
         self._transport = transport
-        self.catalogue = catalogue
 
     async def _post(
         self,
@@ -173,6 +175,15 @@ class HTTPAdapters:
         prompt = system_prompt(role, f"{role}-{uuid4().hex}-")
         body = {
             "model": self.config.gpt_model,
+            "provider": {
+                "order": ["darkbloom"],
+                "only": ["darkbloom"],
+                "allow_fallbacks": False,
+            },
+            "reasoning": {"effort": "low"},
+            "max_tokens": MAX_OUTPUT_TOKENS,
+            "stream": False,
+            "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": prompt},
@@ -182,20 +193,34 @@ class HTTPAdapters:
                 },
             ],
         }
-        async def complete(request):
-            return await self._post("GPT", self.config.gpt_url, request, gpt_auth=True)
-
-        if role == "factchecker" and self.catalogue is not None:
-            response = await self.catalogue(body, payload["call"]["snapshot_id"], complete)
-        else:
-            response = await complete(body)
         try:
-            content = response["choices"][0]["message"]["content"]
+            if self._transport is None:
+                from core.glm_budget import complete
+
+                response = await complete(
+                    body["messages"], json_mode=True,
+                    max_tokens=MAX_OUTPUT_TOKENS,
+                )
+            else:
+                # Explicit offline injection keeps the exact production wire.
+                if not isinstance(self._transport, httpx.MockTransport):
+                    raise TransportError("Only offline MockTransport injection is allowed")
+                response = await self._post("GLM", self.config.gpt_url, body, gpt_auth=True)
+            choices = response["choices"]
+            if not isinstance(choices, list) or len(choices) != 1:
+                raise InvalidJSONError("Invalid model choices")
+            choice = choices[0]
+            if choice.get("finish_reason") != "stop":
+                raise InvalidJSONError("Incomplete model JSON")
+            message = choice["message"]
+            if message.get("tool_calls") or message.get("function_call") or message.get("refusal"):
+                raise InvalidJSONError("Invalid model message")
+            content = message["content"]
             if not isinstance(content, str):
                 raise InvalidJSONError("Expected model JSON text")
             return decode_object(content)
-        except (KeyError, IndexError, TypeError, ValueError):
-            raise TransportError("GPT returned invalid model JSON") from None
+        except Exception:  # noqa: BLE001 - arbitrary gateway failures must not leak secrets
+            raise TransportError("GLM request failed or returned invalid model JSON") from None
 
     async def policy(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._post("Policy", self.config.policy_url, payload)

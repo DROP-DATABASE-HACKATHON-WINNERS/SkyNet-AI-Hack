@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 
 from core.block3 import analyze
-from core.block3.transport import Config, HTTPAdapters
+from core.block3.transport import LLM_MODEL, Config, HTTPAdapters
 from core.block3.validation import parse_call, parse_worker_items
 from core.block4.app import create_app as policy_app
 from core.block5.api import create_app as fact_app
@@ -117,7 +117,7 @@ async def analyze_recording(turns: list[dict], snapshot_dir: Path, snapshot_id: 
     key = os.environ["ROUTERAI_API_KEY"].strip()
     policy_url, fact_url = "http://127.0.0.1/policy/check", "http://127.0.0.1/fact"
     adapters = HTTPAdapters(Config(
-        ROUTERAI_CHAT_URL, os.getenv("BLOCK3_GPT_MODEL") or DEFAULT_GPT_MODEL, key, policy_url, fact_url, timeout_seconds=60,
+        ROUTERAI_CHAT_URL, LLM_MODEL, key, policy_url, fact_url, timeout_seconds=60,
     ))
     safe_turns = []
     for turn in turns:

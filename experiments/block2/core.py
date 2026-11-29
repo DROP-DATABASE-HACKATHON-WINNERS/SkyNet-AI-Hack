@@ -111,8 +111,8 @@ def text_vote(target_id: str, text: str, row: Mapping[str, object]) -> float | N
     raw_score = validated["text_score"]
     basis = validated.get("basis")
     if raw_score is None:
-        if basis != "unclear":
-            raise ValueError("null requires unclear basis")
+        if basis != "unclear" or validated.get("quote") is not None:
+            raise ValueError("null requires unclear basis and null quote")
         return None
     score = _number(raw_score, "text_score")
     if score not in TEXT_SCORES:

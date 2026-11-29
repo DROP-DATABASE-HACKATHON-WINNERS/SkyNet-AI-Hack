@@ -4,6 +4,22 @@ include:
   - ./api/db/compose.yaml
 
 services:
+  worker:
+    profiles: ["processing"]
+    build: .
+    command: ["python", "-m", "pipelines.workspace_worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${SKYNET_DB_NAME:-skynet}
+      PGUSER: ${SKYNET_DB_USER:-skynet}
+      PGPASSWORD: ${SKYNET_DB_PASSWORD:-skynet_local}
   app:
     build:
       context: .

@@ -299,7 +299,6 @@ def asr_sentences(paths: list[Path], model_dir: Path) -> list[list[dict[str, Any
     the old asr_tracks hook intentionally retains the probe's stricter contract.
     """
     with _offline():
-        import numpy as np
         from faster_whisper import WhisperModel
 
         model = WhisperModel(
@@ -313,10 +312,8 @@ def asr_sentences(paths: list[Path], model_dir: Path) -> list[list[dict[str, Any
         try:
             tracks = []
             for path in paths:
-                audio = _read_wav(path)
-                samples = np.frombuffer(audio.pcm, dtype="<i2").astype(np.float32) / 32768
                 segments, _ = model.transcribe(
-                    samples, language="ru", beam_size=5, temperature=0.0,
+                    str(path), language="ru", beam_size=5, temperature=0.0,
                     word_timestamps=True, vad_filter=False,
                     condition_on_previous_text=False,
                 )

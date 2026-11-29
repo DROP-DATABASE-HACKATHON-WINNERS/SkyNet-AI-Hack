@@ -4,6 +4,7 @@ import { Badge, Button, Card, EmptyState, Input, Select } from '../components/ui
 import { callPath, RouteLink } from '../routes'
 import { callDate, timecode } from './call-data'
 import type { CallRecord } from './call-data'
+import { ServerFolders } from './ServerFolders'
 
 const pageSize = 15
 const statuses = {
@@ -29,7 +30,7 @@ function CallRows({ calls }: { calls: CallRecord[] }) {
           <span className="min-w-0 flex-1">
             <span className="block break-words font-bold">{call.title}</span>
             <span className="call-link-meta">
-              <span>{call.operatorName || 'Оператор не назначен'}</span><span aria-hidden="true">·</span>
+              <span>{call.operatorName || 'Оператор не указан'}</span><span aria-hidden="true">·</span>
               <time dateTime={call.date}>{callDate.format(new Date(call.date))}</time>
               <span aria-hidden="true">·</span><span aria-label={`Длительность ${timecode(call.duration)}`}>{timecode(call.duration)}</span>
               {call.demo && <><span aria-hidden="true">·</span><span>Демо</span></>}
@@ -45,9 +46,9 @@ function CallRows({ calls }: { calls: CallRecord[] }) {
   </ul>
 }
 
-export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onMore, loading, notice }: {
+export function CallLibrary({ calls, view, onViewChange, onUpload, onMore, onRefresh, serverFolders = false, loading, notice }: {
   calls: CallRecord[]; view: LibraryView; onViewChange: (view: LibraryView) => void
-  onUpload?: () => void; onImport?: () => void; onMore?: () => void; loading: boolean; notice?: string
+  onUpload?: () => void; onMore?: () => void; onRefresh?: () => void; serverFolders?: boolean; loading: boolean; notice?: string
 }) {
   const { query, status, mode } = view
   const filtered = useMemo(() => {
@@ -62,7 +63,7 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
       const key = call.operatorId || call.operatorName || 'unassigned'
       const folder = folders.get(key)
       if (folder) folder.calls.push(call)
-      else folders.set(key, { key, name: call.operatorName || 'Оператор не назначен', calls: [call] })
+      else folders.set(key, { key, name: call.operatorName || 'Оператор не указан', calls: [call] })
     }
     return [...folders.values()]
   }, [filtered])
@@ -77,8 +78,8 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
       <header className="library-head">
         <h1 id="call-library-title">Журнал звонков</h1>
         <div className="flex flex-wrap gap-2">
-          {onImport && <Button variant="outline" onClick={onImport} aria-haspopup="dialog"><Users className="size-4" aria-hidden="true" /> Загрузить операторов</Button>}
-          {onUpload && <Button onClick={onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>}
+          <Button variant="outline" disabled title="Импорт справочника не поддерживается локальным API"><Users className="size-4" aria-hidden="true" /> Импорт недоступен</Button>
+          <Button onClick={onUpload} disabled={!onUpload} aria-haspopup="dialog"><Plus className="size-4" aria-hidden="true" /> Добавить запись</Button>
         </div>
       </header>
       {notice && <p className="text-sm text-muted" role="status">{notice}</p>}
@@ -90,18 +91,18 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
         <div className="library-toolbar">
           <div className="library-search">
             <Search aria-hidden="true" className="size-4" />
-            <Input type="search" aria-label="Поиск звонков" placeholder="Название звонка или файла" value={query} onChange={(event) => onViewChange({ ...view, query: event.currentTarget.value, page: 1 })} />
+            <Input type="search" disabled={mode === 'operators' && serverFolders} aria-label="Поиск звонков" placeholder="Название звонка или файла" value={query} onChange={(event) => onViewChange({ ...view, query: event.currentTarget.value, page: 1 })} />
           </div>
-          <Select aria-label="Статус анализа" value={status} onChange={(event) => onViewChange({ ...view, status: event.currentTarget.value, page: 1 })}>
+          <Select disabled={mode === 'operators' && serverFolders} aria-label="Статус анализа" value={status} onChange={(event) => onViewChange({ ...view, status: event.currentTarget.value, page: 1 })}>
             <option value="all">Все статусы</option>
             {Object.entries(statuses).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
           </Select>
         </div>
         <p className="mb-3 flex items-center gap-2 text-sm text-muted">
           <ArrowDownWideNarrow aria-hidden="true" className="size-4 shrink-0" />
-          {mode === 'operators' ? 'Папки по самому критичному звонку, записи внутри — по критичности' : 'По критичности ошибок, от высокой к низкой'}
+          {mode === 'operators' && serverFolders ? 'Серверные папки по стабильному ID оператора' : 'Известная критичность — сначала; без оценки — по дате. Поиск только по загруженным страницам. Статус «Без оценки» не отражает очередь: откройте рабочее пространство звонка.'}
         </p>
-        {total ? (
+        {mode === 'operators' && serverFolders ? <ServerFolders legacyRecords={calls.filter(call => !call.demo && !call.operatorId)} /> : total ? (
           mode === 'all' ? <CallRows calls={filtered.slice(start, end)} /> : <div className="operator-folders">
             {groups.slice(start, end).map((group) => <details key={group.key} className="operator-folder">
               <summary><Folder aria-hidden="true" className="size-4 text-brand-ink" /><span>{group.name}</span><Badge>{group.calls.length}</Badge>
@@ -113,7 +114,7 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
         ) : (
           <EmptyState icon={Search} title="Звонки не найдены" description="Попробуйте изменить запрос или выбрать другой статус." />
         )}
-        <footer className="library-footer">
+        {!(mode === 'operators' && serverFolders) && <footer className="library-footer">
           <span role="status" className="text-sm text-muted">{total ? `${start + 1}–${end} из ${total}` : 'Найдено: 0'}</span>
           {pageCount > 1 && (
             <nav aria-label="Страницы журнала" className="flex flex-wrap items-center gap-2">
@@ -123,7 +124,8 @@ export function CallLibrary({ calls, view, onViewChange, onUpload, onImport, onM
             </nav>
           )}
           {onMore && <Button variant="outline" size="sm" loading={loading} onClick={onMore}>Загрузить больше записей</Button>}
-        </footer>
+          {onRefresh && <Button variant="outline" size="sm" loading={loading} onClick={onRefresh}>Обновить журнал</Button>}
+        </footer>}
       </Card>
     </section>
   )
