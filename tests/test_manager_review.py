@@ -418,3 +418,36 @@ def test_demo_annotations_and_test_email_are_scoped_to_browser(monkeypatch):
     assert client.post(path + "/send", json=mail).status_code == 409
     real = f"/api/review/calls/{recordings.PUBLIC_RECORDING_IDS[0]}"
     assert client.put(real, json=draft).status_code == 422
+
+
+def test_configured_workspace_uses_server_router_and_plain_letter(monkeypatch):
+    configure_backend(monkeypatch)
+    app = create_app()
+    client = TestClient(app, base_url="https://test")
+    other = TestClient(app, base_url="https://test")
+    workspace = client.post("/api/calls/workspace").json()["workspaceId"]
+    other.post("/api/calls/workspace")
+    monkeypatch.setenv("SKYNET_GPU_WORKSPACES", workspace)
+    monkeypatch.setenv("ROUTERAI_API_KEY", "test-managed-key")
+    monkeypatch.delenv("REVIEW_LLM_WORKSPACES", raising=False)
+    monkeypatch.delenv("REVIEW_LLM_MODEL", raising=False)
+
+    def post(url, *, headers, json, **kwargs):
+        assert url == "https://routerai.ru/api/v1/chat/completions"
+        assert headers["Authorization"] == "Bearer test-managed-key"
+        assert json["model"] == "z-ai/glm-5.3-flash"
+        return Response(200, request=Request("POST", url), json={"choices": [{"message": {"content": dumps({
+            "answer": "Готово", "subject": "**Разбор**", "body": "Здравствуйте! *Отчёт во вложении.*",
+        })}}]})
+
+    monkeypatch.setattr(review.httpx, "post", post)
+    path = "/api/review/calls/demo"
+    detail = client.get(path)
+    assert detail.json()["aiConfigured"] is True and "test-managed-key" not in detail.text
+    assert other.get(path).json()["aiConfigured"] is False
+    request = {"action": "feedback", "message": "Подготовь письмо"}
+    assert other.post(path + "/chat", json=request).status_code == 503
+    letter = client.post(path + "/chat", json=request).json()
+    assert letter["subject"] == "Разбор" and letter["body"] == "Здравствуйте! Отчёт во вложении."
+    draft = client.put(path, json={"subject": "**Тема**", "mailNote": "*Сообщение*"}).json()
+    assert draft["subject"] == "Тема" and draft["mailNote"] == "Сообщение"

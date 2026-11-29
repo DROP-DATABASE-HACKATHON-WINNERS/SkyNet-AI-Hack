@@ -96,8 +96,17 @@ def mail_enabled() -> bool:
     return bool(os.getenv("FEEDBACK_SERVICE_URL", "").strip() and os.getenv("FEEDBACK_SERVICE_TOKEN", "").strip())
 
 
-def ai_enabled() -> bool:
-    return bool(os.getenv("REVIEW_LLM_API_KEY", "").strip() and os.getenv("REVIEW_LLM_MODEL", "").strip())
+def review_provider(workspace: str | None) -> tuple[str, str, str] | None:
+    allowed = os.getenv("REVIEW_LLM_WORKSPACES", os.getenv("SKYNET_GPU_WORKSPACES", "")).split()
+    if workspace is not None and workspace not in allowed:
+        return None
+    key = os.getenv("ROUTERAI_API_KEY", "").strip()
+    model = os.getenv("REVIEW_LLM_MODEL", "").strip()
+    if workspace is None and model and (legacy_key := os.getenv("REVIEW_LLM_API_KEY", "").strip()):
+        return os.getenv("REVIEW_LLM_BASE_URL", "https://routerai.ru/api/v1"), model, legacy_key
+    if key:
+        return "https://routerai.ru/api/v1", model or "z-ai/glm-5.3-flash", key
+    return None
 
 
 def catalogue(workspace: str | None = None) -> Catalogue:
@@ -136,7 +145,9 @@ def demo_review_data() -> tuple[list[PublishedPhrase], Review]:
 def review_for(state: Catalogue, recording_id: str) -> Review:
     stored = state.reviews.get(recording_id)
     if stored is not None:
-        return stored
+        return stored.model_copy(update={
+            "subject": stored.subject.replace("*", ""), "mailNote": stored.mailNote.replace("*", ""),
+        })
     return demo_review_data()[1] if recording_id == DEMO_ID else Review()
 
 
@@ -248,7 +259,7 @@ def get_review(recording_id: str, response: Response, workspace: Workspace):
     state = catalogue(workspace)
     response.headers.update(NO_CACHE)
     return {"review": review_for(state, recording_id), "operators": list(state.operators.values()),
-            "aiConfigured": not workspace and ai_enabled(), "mailConfigured": True,
+            "aiConfigured": review_provider(workspace) is not None, "mailConfigured": True,
             "requiresMailProfile": bool(workspace) or not mail_enabled()}
 
 
@@ -267,6 +278,9 @@ def save_draft(recording_id: str, payload: DraftInput, response: Response, works
         if current.delivery == "sending":
             raise HTTPException(409, "Дождитесь завершения отправки.")
         changes = payload.model_dump(exclude={"summary", "body"}, exclude_none=True)
+        for field in ("subject", "mailNote"):
+            if field in changes:
+                changes[field] = changes[field].replace("*", "").strip()
         changes.update(operatorId=payload.operatorId, demoRecipient=payload.demoRecipient)
         if payload.corrections is not None:
             active_ids = {finding["id"] for finding in current.findings if finding["kind"] == "error"} | {mark.id for mark in current.marks}
@@ -338,7 +352,7 @@ def edit_annotations(
 TASKS = {
     "question": "Ответь на вопрос по записи. Ссылайся на таймкоды. Если в тексте ответа нет, сообщи об этом.",
     "summary": "Перепиши резюме разговора с учётом комментария руководителя. Заполни summary.",
-    "feedback": "Заполни subject и body. В body дай приветствие и одну короткую фразу о приложенном PDF. Без пересказа, списка ошибок и подписи.",
+    "feedback": "Заполни subject и body обычным текстом без Markdown и звёздочек. В body дай приветствие и одну короткую фразу о приложенном PDF. Без пересказа, списка ошибок и подписи.",
     "review": "Найди ошибки оператора и упущенные возможности. Для каждой заполни findings с индексом реплики и способом улучшения. Если ошибок нет, верни пустой список.",
     "corrections": "Для каждого элемента feedbackErrors верни в corrections по его id исправленную реплику. Для одинакового replyGroup предложи один и тот же текст, устраняющий все ошибки этой группы. Пиши конкретные слова оператора без вымышленных обещаний.",
 }
@@ -347,11 +361,10 @@ TASKS = {
 @router.post("/calls/{recording_id}/chat")
 def call_chat(recording_id: str, payload: ChatInput, response: Response, workspace: Workspace):
     transcript = transcript_for_review(recording_id, workspace)
-    if not payload.router and (workspace or not ai_enabled()):
+    provider = ("https://routerai.ru/api/v1", payload.router.model, payload.router.apiKey) if payload.router else review_provider(workspace)
+    if not provider:
         raise HTTPException(503, "Подключите AI-провайдер в настройках.")
-    endpoint = "https://routerai.ru/api/v1" if payload.router else os.getenv("REVIEW_LLM_BASE_URL", "https://routerai.ru/api/v1")
-    model = payload.router.model if payload.router else os.environ["REVIEW_LLM_MODEL"]
-    key = payload.router.apiKey if payload.router else os.environ["REVIEW_LLM_API_KEY"]
+    endpoint, model, key = provider
     source = [{"phrase": index, **item.model_dump()} for index, item in enumerate(transcript)]
     current_review = review_for(catalogue(workspace), recording_id)
     targets = correction_targets(current_review, transcript) if payload.action in {"corrections", "feedback"} else []
@@ -393,6 +406,9 @@ def call_chat(recording_id: str, payload: ChatInput, response: Response, workspa
         generated = ModelResult.model_validate_json(result.json()["choices"][0]["message"]["content"])
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
         raise HTTPException(502, "Не удалось получить корректный ответ от AI-провайдера.") from error
+    if payload.action == "feedback":
+        generated.subject = generated.subject.replace("*", "").strip()
+        generated.body = generated.body.replace("*", "").strip()
     output = generated.model_dump(exclude={"findings", "corrections"})
     if payload.action == "summary" and not generated.summary.strip():
         raise HTTPException(502, "AI-провайдер не вернул резюме.")
